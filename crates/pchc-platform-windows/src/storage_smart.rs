@@ -320,14 +320,18 @@ pub fn parse_sata_smart_attributes(buf: &[u8; 512], out: &mut StorageSmartSnapsh
 /// Launches `pchc-elevated-probe.exe` via UAC (`runas`) to collect SMART/NVMe logs
 /// when standard user permissions return `ERROR_ACCESS_DENIED`.
 pub fn run_elevated_storage_smart_blocking() -> Result<Vec<StorageSmartSnapshot>, String> {
-    let exe_path = find_elevated_probe_exe()?;
+    let (exe_path, self_probe) = find_elevated_probe_invocation()?;
     let tmp_guard = SafeTempTestFile::create_in(
         &std::env::temp_dir(),
         &format!("elevated_smart_{}", uuid::Uuid::new_v4()),
     )
     .map_err(|e| format!("failed to allocate temp probe output path: {e}"))?;
 
-    let args = format!("--out \"{}\"", tmp_guard.path().display());
+    let args = if self_probe {
+        format!("--elevated-smart-probe --out \"{}\"", tmp_guard.path().display())
+    } else {
+        format!("--out \"{}\"", tmp_guard.path().display())
+    };
     let file_w: Vec<u16> = OsStr::new(&exe_path)
         .encode_wide()
         .chain(std::iter::once(0))
@@ -376,7 +380,7 @@ pub fn run_elevated_storage_smart_blocking() -> Result<Vec<StorageSmartSnapshot>
     Ok(snapshots)
 }
 
-fn find_elevated_probe_exe() -> Result<PathBuf, String> {
+fn find_elevated_probe_invocation() -> Result<(PathBuf, bool), String> {
     let cur_exe = std::env::current_exe()
         .map_err(|e| format!("cannot locate current executable: {e}"))?;
     let Some(dir) = cur_exe.parent() else {
@@ -384,19 +388,17 @@ fn find_elevated_probe_exe() -> Result<PathBuf, String> {
     };
     let candidate = dir.join("pchc-elevated-probe.exe");
     if candidate.exists() {
-        return Ok(candidate);
+        return Ok((candidate, false));
     }
     // Cargo test/dev fallback: check parent target/debug when running from deps/
     if let Some(parent_dir) = dir.parent() {
         let fallback = parent_dir.join("pchc-elevated-probe.exe");
         if fallback.exists() {
-            return Ok(fallback);
+            return Ok((fallback, false));
         }
     }
-    Err(format!(
-        "pchc-elevated-probe.exe not found next to {}",
-        cur_exe.display()
-    ))
+    // Single-file standalone mode: re-invoke self with --elevated-smart-probe
+    Ok((cur_exe, true))
 }
 
 #[cfg(test)]

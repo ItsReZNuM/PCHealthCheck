@@ -1,14 +1,15 @@
 <#
 .SYNOPSIS
-Builds release binaries and creates the Windows x64 Portable ZIP package for PC Health & Refurb Inspector.
+Builds the standalone single-file Windows x64 executable (`dist\PCHealthCheck.exe`) and Portable ZIP package.
 
 .DESCRIPTION
-Runs frontend production build, compiles release Rust binaries (`pchc-desktop` and `pchc-elevated-probe`),
-generates SHA-256 checksums, stages user/technical documentation, and compresses a portable archive under `dist/`.
-Pass `-BuildInstallers` on a machine with `cargo-tauri`, NSIS, and WiX Toolset installed to build MSI/NSIS installers.
+Compiles `PCHealthCheck.exe` (`apps/pchc-native`) with statically linked MSVC CRT (`+crt-static`)
+and built-in UAC SMART self-elevation (`--elevated-smart-probe`). The resulting `dist\PCHealthCheck.exe`
+is a pure native Rust/egui Windows desktop application with zero WebView2, browser, localhost,
+or VC++ Redistributable prerequisites.
 #>
 param(
-    [switch]$BuildInstallers,
+    [switch]$BuildTauriInstallers,
     [string]$Version = "0.1.0"
 )
 
@@ -17,27 +18,26 @@ $RepoRoot = Split-Path -Parent $PSScriptRoot
 Push-Location $RepoRoot
 
 try {
-    Write-Host "[1/4] Building production frontend (ui/dist)..."
-    npm --prefix ui run build
-    if ($LASTEXITCODE -ne 0) { throw "Frontend build failed with exit code $LASTEXITCODE" }
-
-    Write-Host "[2/4] Compiling release binaries (pchc-desktop, pchc-elevated-probe)..."
-    cargo build --release -p pchc-desktop -p pchc-elevated-probe
+    Write-Host "[1/3] Compiling standalone release binary (PCHealthCheck.exe)..."
+    cargo build --release -p pchc-native
     if ($LASTEXITCODE -ne 0) { throw "Cargo release build failed with exit code $LASTEXITCODE" }
 
-    $DesktopExe = Join-Path $RepoRoot "target\release\pchc-desktop.exe"
-    $ProbeExe = Join-Path $RepoRoot "target\release\pchc-elevated-probe.exe"
-    if (-not (Test-Path $DesktopExe)) { throw "Missing binary: $DesktopExe" }
-    if (-not (Test-Path $ProbeExe)) { throw "Missing binary: $ProbeExe" }
+    $NativeExe = Join-Path $RepoRoot "target\release\PCHealthCheck.exe"
+    if (-not (Test-Path $NativeExe)) { throw "Missing binary: $NativeExe" }
 
-    Write-Host "[3/4] Staging portable package..."
-    $StageRoot = Join-Path $RepoRoot "dist\portable\PCHealthCheck-v$Version-windows-x64"
+    $DistRoot = Join-Path $RepoRoot "dist"
+    New-Item -ItemType Directory -Force -Path $DistRoot | Out-Null
+
+    $StandaloneDistExe = Join-Path $DistRoot "PCHealthCheck.exe"
+    Copy-Item $NativeExe $StandaloneDistExe -Force
+
+    Write-Host "[2/3] Staging portable archive with docs & SHA-256 checksums..."
+    $StageRoot = Join-Path $DistRoot "portable\PCHealthCheck-v$Version-windows-x64"
     $DocsStage = Join-Path $StageRoot "docs"
     if (Test-Path $StageRoot) { Remove-Item -Recurse -Force $StageRoot }
     New-Item -ItemType Directory -Force -Path $DocsStage | Out-Null
 
-    Copy-Item $DesktopExe (Join-Path $StageRoot "pchc-desktop.exe")
-    Copy-Item $ProbeExe (Join-Path $StageRoot "pchc-elevated-probe.exe")
+    Copy-Item $NativeExe (Join-Path $StageRoot "PCHealthCheck.exe")
 
     foreach ($doc in @("User_Guide.md", "Troubleshooting_Guide.md", "Bootable_Edition_Porting_Guide.md", "Release_Notes_v0.1.0.md")) {
         $srcDoc = Join-Path $RepoRoot "docs\$doc"
@@ -45,37 +45,33 @@ try {
     }
 
     $PortableNotes = @"
-PC Health & Refurb Inspector v$Version (Portable Windows x64)
-============================================================
+PC Health & Refurb Inspector v$Version (Standalone Portable Windows x64)
+=======================================================================
 
-1. Run `pchc-desktop.exe` directly from any local folder or USB flash drive.
-2. Keep `pchc-elevated-probe.exe` in the same folder if you use elevated SATA/NVMe SMART diagnostics.
-3. All inspection data, SQLite WAL databases, evidence photos, and PDF/HTML/JSON/CSV reports are stored locally.
-4. Network Policy: Strict offline operation (CSP connect-src 'none').
-5. Requirement: Microsoft Edge WebView2 Runtime (built into Windows 11 and updated Windows 10).
-   For completely offline legacy Windows 10 machines, place Microsoft's Evergreen WebView2 Standalone Installer
-   next to this folder and install it before first launch.
+1. Single-file standalone executable: copy `PCHealthCheck.exe` anywhere (Desktop or USB drive) and run it.
+2. Zero prerequisites: pure native Windows GUI (no WebView2 Runtime, no browser, no localhost server, static CRT).
+3. Elevated SMART probing is built into `PCHealthCheck.exe` via UAC self-relaunch (`--elevated-smart-probe`).
+4. Data directory (`pchc_data\` containing SQLite WAL DB, evidence vault, logs, and reports) is created
+   next to `PCHealthCheck.exe` when writable, or under `%LOCALAPPDATA%\PCHealthCheck` otherwise.
 "@
     Set-Content -Path (Join-Path $StageRoot "README.txt") -Value $PortableNotes -Encoding UTF8
 
-    $Checksums = @($DesktopExe, $ProbeExe) | ForEach-Object {
-        $name = Split-Path $_ -Leaf
-        $hash = (Get-FileHash -Path $_ -Algorithm SHA256).Hash
-        "$hash  $name"
-    }
-    Set-Content -Path (Join-Path $StageRoot "SHA256SUMS.txt") -Value $Checksums -Encoding UTF8
+    $hash = (Get-FileHash -Path $NativeExe -Algorithm SHA256).Hash
+    Set-Content -Path (Join-Path $StageRoot "SHA256SUMS.txt") -Value "$hash  PCHealthCheck.exe" -Encoding UTF8
 
-    $ZipPath = Join-Path $RepoRoot "dist\PCHealthCheck-v$Version-windows-x64-portable.zip"
+    $ZipPath = Join-Path $DistRoot "PCHealthCheck-v$Version-windows-x64-portable.zip"
     if (Test-Path $ZipPath) { Remove-Item -Force $ZipPath }
     Compress-Archive -Path "$StageRoot\*" -DestinationPath $ZipPath -CompressionLevel Optimal
-    Write-Host "Portable package created: $ZipPath"
 
-    if ($BuildInstallers) {
-        Write-Host "[4/4] Building NSIS / MSI installers via Tauri CLI..."
+    Write-Host "[3/3] Standalone executable ready: $StandaloneDistExe"
+    Write-Host "      Portable ZIP ready:          $ZipPath"
+
+    if ($BuildTauriInstallers) {
+        Write-Host "[Optional] Building Tauri UI + NSIS/MSI installers..."
+        npm --prefix ui run build
+        if ($LASTEXITCODE -ne 0) { throw "Frontend build failed with exit code $LASTEXITCODE" }
         cargo tauri build --bundles nsis,msi
         if ($LASTEXITCODE -ne 0) { throw "Tauri installer build failed with exit code $LASTEXITCODE" }
-    } else {
-        Write-Host "[4/4] Skipping NSIS/MSI installer build (pass -BuildInstallers when cargo-tauri, NSIS, and WiX are installed)."
     }
 }
 finally {

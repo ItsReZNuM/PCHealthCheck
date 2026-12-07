@@ -12,6 +12,7 @@ members = [
     "crates/pchc-storage",
     "crates/pchc-app-core",
     "apps/pchc-desktop/src-tauri",
+    "apps/pchc-native",
 ]
 
 [workspace.package]
@@ -30,6 +31,7 @@ chrono = { version = "0.4", features = ["serde"] }
 core_affinity = "0.8"
 cpal = "0.15"
 csv = "1.3"
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "accesskit", "clipboard"] }
 nvml-wrapper = "0.10"
 pollster = "0.4"
 printpdf = "0.7"
