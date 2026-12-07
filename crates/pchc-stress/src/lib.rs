@@ -215,6 +215,9 @@ impl StressEngine {
         let started = Instant::now();
         let mut active_secs = 0.0_f64;
         let mut last_tick = Instant::now();
+        let mut last_wall = Utc::now();
+        let mut sleep_suspend_gaps = 0u32;
+        let mut sleep_excluded_secs = 0.0_f64;
 
         while active_secs < duration_secs as f64 {
             if cancel.is_cancelled() {
@@ -226,8 +229,18 @@ impl StressEngine {
             let now_inst = Instant::now();
             let dt = now_inst.duration_since(last_tick).as_secs_f64();
             last_tick = now_inst;
+
+            let now_wall = Utc::now();
+            let wall_dt = (now_wall - last_wall).num_milliseconds() as f64 / 1000.0;
+            last_wall = now_wall;
+
+            let (counted_dt, sleep_detected) = classify_tick_delta(dt, wall_dt);
+            if sleep_detected {
+                sleep_suspend_gaps += 1;
+                sleep_excluded_secs += (dt.max(wall_dt) - counted_dt).max(0.0);
+            }
             if !self.paused.load(Ordering::Relaxed) {
-                active_secs += dt;
+                active_secs += counted_dt;
             }
 
             let cpu_t = hal.sample_cpu_telemetry().await.ok();
@@ -305,7 +318,13 @@ impl StressEngine {
             p.latest_gpu_temp_c = gpu_temp;
             p.latest_clock_mhz = cpu_clk;
             p.operations_metric = metric_str;
-            p.warning_or_abort = aborted_reason.clone();
+            p.warning_or_abort = aborted_reason.clone().or_else(|| {
+                (sleep_suspend_gaps > 0).then(|| {
+                    format!(
+                        "System sleep/suspend detected ({sleep_suspend_gaps} gap); suspend time excluded from active workload."
+                    )
+                })
+            });
         }
 
         cancel.cancel();
@@ -346,6 +365,8 @@ impl StressEngine {
                 "peak_gpu_temp_c": peak_gpu,
                 "samples_collected": samples.len(),
                 "effective_active_secs": active_secs,
+                "sleep_suspend_gaps": sleep_suspend_gaps,
+                "sleep_excluded_secs": sleep_excluded_secs,
             }),
             reference_comparison: None,
             aborted_reason,
@@ -361,6 +382,16 @@ fn is_stress_kind(kind: StressTestKind) -> bool {
     !matches!(kind, StressTestKind::StorageBenchmark)
 }
 
+/// Detects abnormally long gaps across a 500ms tick caused by system sleep/suspend.
+/// Returns `(counted_active_secs, sleep_detected)` so sleep duration never falsely completes a test.
+pub fn classify_tick_delta(monotonic_dt_secs: f64, wall_dt_secs: f64) -> (f64, bool) {
+    if monotonic_dt_secs > 5.0 || wall_dt_secs > 5.0 {
+        (0.5, true)
+    } else {
+        (monotonic_dt_secs.max(0.0), false)
+    }
+}
+
 fn run_cpu_or_ram_stress_loop(
     duration_secs: u64,
     threads: usize,
@@ -369,7 +400,7 @@ fn run_cpu_or_ram_stress_loop(
     cancel: CancellationToken,
     ops_counter: Arc<AtomicU64>,
 ) {
-    let deadline = Instant::now() + Duration::from_secs(duration_secs + 30);
+    let deadline = Instant::now() + Duration::from_secs(duration_secs + 3600);
     if let Ok(pool) = rayon::ThreadPoolBuilder::new().num_threads(threads).build() {
         pool.scope(|s| {
             for tid in 0..threads {
@@ -522,5 +553,21 @@ mod tests {
                     .contains("Thermal safety cutoff")
             );
         }
+    }
+
+    #[test]
+    fn sleep_gap_detection_excludes_suspend_time_from_active_duration() {
+        let (normal_dt, normal_sleep) = classify_tick_delta(0.51, 0.51);
+        assert!(!normal_sleep);
+        assert!((normal_dt - 0.51).abs() < 1e-6);
+
+        // System wakes up after 45 seconds of sleep (either QPC or UTC jumped)
+        let (wake_dt, wake_sleep) = classify_tick_delta(0.52, 45.0);
+        assert!(wake_sleep);
+        assert!((wake_dt - 0.5).abs() < 1e-6);
+
+        let (qpc_wake_dt, qpc_wake_sleep) = classify_tick_delta(120.0, 120.0);
+        assert!(qpc_wake_sleep);
+        assert!((qpc_wake_dt - 0.5).abs() < 1e-6);
     }
 }

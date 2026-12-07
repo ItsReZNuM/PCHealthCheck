@@ -18,4 +18,14 @@ describe("UI Navigation Contract", () => {
       "About",
     ]);
   });
+
+  it("enforces unique route IDs and valid roadmap phase bounds for keyboard navigation", () => {
+    const ids = NAV_ITEMS.map((i) => i.id);
+    expect(new Set(ids).size).toBe(NAV_ITEMS.length);
+    for (const item of NAV_ITEMS) {
+      expect(item.phase).toBeGreaterThanOrEqual(2);
+      expect(item.phase).toBeLessThanOrEqual(6);
+      expect(item.label.trim().length).toBeGreaterThan(0);
+    }
+  });
 });

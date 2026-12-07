@@ -337,7 +337,27 @@ export const App: React.FC = () => {
           </div>
         </div>
 
-        <nav className="nav-list">
+        <nav
+          className="nav-list"
+          onKeyDown={(e) => {
+            if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
+            const buttons = Array.from(
+              e.currentTarget.querySelectorAll<HTMLButtonElement>("button.nav-item")
+            );
+            const idx = buttons.indexOf(document.activeElement as HTMLButtonElement);
+            if (idx === -1) return;
+            e.preventDefault();
+            const nextIdx =
+              e.key === "ArrowDown"
+                ? (idx + 1) % buttons.length
+                : e.key === "ArrowUp"
+                ? (idx - 1 + buttons.length) % buttons.length
+                : e.key === "Home"
+                ? 0
+                : buttons.length - 1;
+            buttons[nextIdx]?.focus();
+          }}
+        >
           {NAV_ITEMS.map((item) => {
             const active = route === item.id;
             return (
