@@ -5,6 +5,7 @@
 
 mod audio_dsp;
 mod audio_net;
+mod audit_os_fw;
 mod battery_ioctl;
 mod cpu;
 mod display_input_cam;
@@ -20,14 +21,16 @@ mod wmi_probes;
 use async_trait::async_trait;
 use chrono::Utc;
 use pchc_core::{
-    AudioMicSampleResult, AudioTestMode, BatterySummary, CpuSummary, DataSource,
-    DriverHealthSummary, MemorySummary, StorageSmartSnapshot, SystemInventory,
+    AdditionalHardwareItem, AudioMicSampleResult, AudioTestMode, BatterySummary, CpuSummary,
+    DataSource, DriverHealthSummary, FirmwareSecurityReport, MemorySummary, OsHealthReport,
+    StorageSmartSnapshot, SystemInventory,
 };
 use pchc_hal::{
     BatteryLiveSnapshot, BatteryReportHistoryEntry, CameraDeviceDescriptor, CpuTelemetrySnapshot,
     DetailedDisplayInfo, GpuTelemetrySnapshot, HalError, HardwareDiscoveryHal,
     InputHardwareCapabilities, InteractivePeripheralHal, LocalNetworkPingResult,
-    MountedVolumeInfo, NetworkEnvironmentSnapshot, PlatformTelemetryHal, UsbPortTopologyEntry,
+    MountedVolumeInfo, NetworkEnvironmentSnapshot, PlatformTelemetryHal, SystemAuditHal,
+    UsbPortTopologyEntry,
 };
 
 #[derive(Debug, Default)]
@@ -183,6 +186,45 @@ impl InteractivePeripheralHal for WindowsDiscoveryHal {
             .await
             .map_err(|e| HalError::QueryFailed(format!("internet probe task failed: {e}")))?
             .map_err(HalError::QueryFailed)
+    }
+}
+
+#[async_trait]
+impl SystemAuditHal for WindowsDiscoveryHal {
+    async fn inspect_firmware_and_security(
+        &self,
+        inventory: Option<&SystemInventory>,
+    ) -> Result<FirmwareSecurityReport, HalError> {
+        let inv_cloned = inventory.cloned();
+        tokio::task::spawn_blocking(move || {
+            audit_os_fw::inspect_firmware_and_security_blocking(inv_cloned.as_ref())
+        })
+        .await
+        .map_err(|e| HalError::QueryFailed(format!("firmware audit task failed: {e}")))
+    }
+
+    async fn inspect_windows_os_and_logs(
+        &self,
+        inventory: Option<&SystemInventory>,
+    ) -> Result<OsHealthReport, HalError> {
+        let inv_cloned = inventory.cloned();
+        tokio::task::spawn_blocking(move || {
+            audit_os_fw::inspect_windows_os_and_logs_blocking(inv_cloned.as_ref())
+        })
+        .await
+        .map_err(|e| HalError::QueryFailed(format!("os log audit task failed: {e}")))
+    }
+
+    async fn inspect_additional_hardware(
+        &self,
+        inventory: Option<&SystemInventory>,
+    ) -> Result<Vec<AdditionalHardwareItem>, HalError> {
+        let inv_cloned = inventory.cloned();
+        tokio::task::spawn_blocking(move || {
+            audit_os_fw::inspect_additional_hardware_blocking(inv_cloned.as_ref())
+        })
+        .await
+        .map_err(|e| HalError::QueryFailed(format!("additional hw audit task failed: {e}")))
     }
 }
 
@@ -361,6 +403,18 @@ mod tests {
         assert!(!vols.is_empty());
         let _usb = hal.list_usb_ports().await?;
         let _net = hal.inspect_network_and_bluetooth().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn live_windows_phase5_system_audits_succeed() -> Result<(), HalError> {
+        let hal = WindowsDiscoveryHal::new();
+        let fw = hal.inspect_firmware_and_security(None).await?;
+        assert!(fw.read_only_verified);
+        let os = hal.inspect_windows_os_and_logs(None).await?;
+        assert!(!os.software_vs_hardware_summary.is_empty());
+        let extra = hal.inspect_additional_hardware(None).await?;
+        assert!(!extra.is_empty());
         Ok(())
     }
 }

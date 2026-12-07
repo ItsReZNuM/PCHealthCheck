@@ -28,13 +28,17 @@ import type {
   WorkflowStepDefinition,
 } from "./types/domain";
 import { AboutView } from "./views/AboutView";
+import { BenchmarkingView } from "./views/BenchmarkingView";
 import { DashboardView } from "./views/DashboardView";
 import { DiagnosticsView } from "./views/DiagnosticsView";
+import { HardwareHistoryView } from "./views/HardwareHistoryView";
 import { HardwareOverviewView } from "./views/HardwareOverviewView";
 import { InspectionHistoryView } from "./views/InspectionHistoryView";
 import { NewInspectionView } from "./views/NewInspectionView";
+import { PhysicalInspectionView } from "./views/PhysicalInspectionView";
 import { RoadmapSectionView } from "./views/RoadmapSectionView";
 import { SettingsView } from "./views/SettingsView";
+import { StressTestingView } from "./views/StressTestingView";
 
 const NAV_ICONS: Record<string, React.ReactNode> = {
   dashboard: <LayoutDashboard size={16} />,
@@ -252,41 +256,20 @@ export const App: React.FC = () => {
           />
         );
       case "stress_testing":
-        return (
-          <RoadmapSectionView
-            sectionTitle="Stress Testing"
-            targetPhase={5}
-            summary="Controlled CPU, GPU (wgpu), RAM, Storage, and Combined Thermal stress workloads with mandatory user consent, conflict locks, and 500ms thermal safety cutoffs."
-            relatedSteps={steps.filter((s) => s.id === "thermal_inspection")}
-          />
-        );
+        return <StressTestingView activeSession={activeSession} />;
       case "benchmarking":
         return (
-          <RoadmapSectionView
-            sectionTitle="Benchmarking"
-            targetPhase={5}
-            summary="Repeatable CPU, GPU, Memory bandwidth/latency, and non-destructive Storage benchmarks with hardware-class reference comparisons."
-            relatedSteps={[]}
+          <BenchmarkingView
+            activeSession={activeSession}
+            diagnostics={diagnostics}
+            onRunDiagnostic={(id) => handleRunModule(id, false)}
+            runningModuleId={runningModuleId}
           />
         );
       case "physical_inspection":
-        return (
-          <RoadmapSectionView
-            sectionTitle="Physical Inspection"
-            targetPhase={5}
-            summary="17-item visual and mechanical inspection checklist (screen scratches, hinges, screws, liquid marks, battery swelling) with severity ratings and local photo evidence."
-            relatedSteps={steps.filter((s) => s.id === "physical_inspection")}
-          />
-        );
+        return <PhysicalInspectionView activeSession={activeSession} />;
       case "hardware_history":
-        return (
-          <RoadmapSectionView
-            sectionTitle="Hardware History & Refurbishment Assessment"
-            targetPhase={5}
-            summary="Evidence-backed refurbishment and part-replacement likelihood analysis with confidence levels, technical explanations, and error margins."
-            relatedSteps={steps.filter((s) => s.id === "final_review")}
-          />
-        );
+        return <HardwareHistoryView activeSession={activeSession} />;
       case "reports":
         return (
           <RoadmapSectionView

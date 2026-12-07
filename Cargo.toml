@@ -6,6 +6,7 @@ members = [
     "crates/pchc-platform-windows",
     "crates/pchc-elevated-probe",
     "crates/pchc-diagnostics",
+    "crates/pchc-stress",
     "crates/pchc-storage",
     "crates/pchc-app-core",
     "apps/pchc-desktop/src-tauri",
@@ -46,6 +47,7 @@ tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 wgpu = "24"
+winit = "0.30"
 wmi = "0.14"
 
 [workspace.dependencies.windows]

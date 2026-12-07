@@ -6,9 +6,11 @@ use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Utc};
 use pchc_core::{
-    AdvertisedSpec, ConfidenceLevel, CreateSessionRequest, DiagnosticOutcome, ExportedSessionBundle,
-    InspectionCategory, InspectionProfile, InspectionSession, SensorComponent, SessionDetail,
-    SessionStatus, Severity, SpecMismatch, SystemInventory, TemperatureSample, TestStatus,
+    AdvertisedSpec, BenchmarkAndStressRecord, ConfidenceLevel, CreateSessionRequest,
+    DiagnosticOutcome, EvidenceItem, ExportedSessionBundle, InspectionCategory, InspectionProfile,
+    InspectionSession, PhysicalConditionSeverity, PhysicalInspectionEntry, SensorComponent,
+    SessionDetail, SessionStatus, Severity, SpecMismatch, SystemInventory, TemperatureSample,
+    TestStatus,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use thiserror::Error;
@@ -712,6 +714,261 @@ impl SqliteStore {
                     throttling_flags: row.get(8)?,
                 })
             })?;
+            let mut out = Vec::new();
+            for r in rows {
+                out.push(r?);
+            }
+            Ok(out)
+        })
+    }
+
+    pub fn save_benchmark_or_stress(
+        &self,
+        session_id: &str,
+        rec: &BenchmarkAndStressRecord,
+    ) -> StorageResult<()> {
+        let now = Utc::now().to_rfc3339();
+        let cfg_s = serde_json::to_string(&rec.config)?;
+        let met_s = serde_json::to_string(&rec.metrics)?;
+        let exec_s = rec.executed_at.to_rfc3339();
+        self.with_conn(|conn| {
+            let tx = conn.transaction()?;
+            let updated = tx.execute(
+                "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
+                params![now, session_id],
+            )?;
+            if updated == 0 {
+                return Err(StorageError::NotFound(session_id.to_string()));
+            }
+            tx.execute(
+                r#"
+                INSERT INTO benchmark_results (
+                    id, session_id, engine_type, test_name, config_json, metrics_json,
+                    reference_comparison_json, aborted_reason, executed_at, duration_ms
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                "#,
+                params![
+                    rec.id,
+                    session_id,
+                    rec.engine_type,
+                    rec.test_name,
+                    cfg_s,
+                    met_s,
+                    rec.reference_comparison,
+                    rec.aborted_reason,
+                    exec_s,
+                    i64::try_from(rec.duration_ms).unwrap_or(i64::MAX),
+                ],
+            )?;
+            tx.commit()?;
+            Ok(())
+        })
+    }
+
+    pub fn list_benchmark_and_stress(
+        &self,
+        session_id: &str,
+    ) -> StorageResult<Vec<BenchmarkAndStressRecord>> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                r#"
+                SELECT id, engine_type, test_name, config_json, metrics_json,
+                       reference_comparison_json, aborted_reason, executed_at, duration_ms
+                FROM benchmark_results
+                WHERE session_id = ?1
+                ORDER BY executed_at DESC
+                "#,
+            )?;
+            let rows = stmt.query_map(params![session_id], |row| {
+                let cfg_s: String = row.get(3)?;
+                let met_s: String = row.get(4)?;
+                let exec_s: String = row.get(7)?;
+                let dur_i: i64 = row.get(8)?;
+                Ok(BenchmarkAndStressRecord {
+                    id: row.get(0)?,
+                    engine_type: row.get(1)?,
+                    test_name: row.get(2)?,
+                    config: parse_json_col(&cfg_s)?,
+                    metrics: parse_json_col(&met_s)?,
+                    reference_comparison: row.get(5)?,
+                    aborted_reason: row.get(6)?,
+                    executed_at: parse_rfc3339(&exec_s)?,
+                    duration_ms: u64::try_from(dur_i).unwrap_or(0),
+                })
+            })?;
+            let mut out = Vec::new();
+            for r in rows {
+                out.push(r?);
+            }
+            Ok(out)
+        })
+    }
+
+    pub fn upsert_physical_inspection(
+        &self,
+        session_id: &str,
+        entry: &PhysicalInspectionEntry,
+    ) -> StorageResult<()> {
+        let sev_s = serde_json::to_string(&entry.severity)?;
+        let meta_s = serde_json::to_string(&serde_json::json!({
+            "label": entry.label,
+            "evidence_ids": entry.evidence_ids
+        }))?;
+        let now = entry.updated_at.to_rfc3339();
+
+        self.with_conn(|conn| {
+            let tx = conn.transaction()?;
+            tx.execute(
+                "DELETE FROM manual_inspections WHERE session_id = ?1 AND group_name = 'Physical' AND item_key = ?2",
+                params![session_id, entry.item_key],
+            )?;
+            tx.execute(
+                r#"
+                INSERT INTO manual_inspections (
+                    id, session_id, group_name, item_key, condition_severity, notes, metadata_json, updated_at
+                ) VALUES (?1, ?2, 'Physical', ?3, ?4, ?5, ?6, ?7)
+                "#,
+                params![
+                    Uuid::new_v4().to_string(),
+                    session_id,
+                    entry.item_key,
+                    sev_s,
+                    entry.notes,
+                    meta_s,
+                    now,
+                ],
+            )?;
+            tx.commit()?;
+            Ok(())
+        })
+    }
+
+    pub fn list_physical_inspections(
+        &self,
+        session_id: &str,
+    ) -> StorageResult<Vec<PhysicalInspectionEntry>> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                r#"
+                SELECT item_key, condition_severity, notes, metadata_json, updated_at
+                FROM manual_inspections
+                WHERE session_id = ?1 AND group_name = 'Physical'
+                "#,
+            )?;
+            let rows = stmt.query_map(params![session_id], |row| {
+                let sev_s: String = row.get(1)?;
+                let notes: Option<String> = row.get(2)?;
+                let meta_s: Option<String> = row.get(3)?;
+                let upd_s: String = row.get(4)?;
+                let meta: serde_json::Value = meta_s
+                    .as_deref()
+                    .and_then(|s| serde_json::from_str(s).ok())
+                    .unwrap_or_default();
+                let item_key: String = row.get(0)?;
+                let label = meta
+                    .get("label")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(&item_key)
+                    .to_string();
+                let evidence_ids = meta
+                    .get("evidence_ids")
+                    .and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok())
+                    .unwrap_or_default();
+
+                Ok(PhysicalInspectionEntry {
+                    item_key,
+                    label,
+                    severity: parse_json_col::<PhysicalConditionSeverity>(&sev_s)?,
+                    notes: notes.unwrap_or_default(),
+                    evidence_ids,
+                    updated_at: parse_rfc3339(&upd_s)?,
+                })
+            })?;
+            let mut out = Vec::new();
+            for r in rows {
+                out.push(r?);
+            }
+            Ok(out)
+        })
+    }
+
+    pub fn save_evidence_item(&self, item: &EvidenceItem) -> StorageResult<()> {
+        self.with_conn(|conn| {
+            conn.execute(
+                r#"
+                INSERT INTO evidence_items (
+                    id, session_id, related_result_id, kind, file_path, sha256, user_consented, created_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                "#,
+                params![
+                    item.id,
+                    item.session_id,
+                    item.related_result_id,
+                    item.kind,
+                    item.file_path,
+                    item.sha256,
+                    i64::from(u8::from(item.user_consented)),
+                    item.created_at.to_rfc3339(),
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn list_evidence_items(&self, session_id: &str) -> StorageResult<Vec<EvidenceItem>> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                r#"
+                SELECT id, session_id, related_result_id, kind, file_path, sha256, user_consented, created_at
+                FROM evidence_items
+                WHERE session_id = ?1
+                ORDER BY created_at DESC
+                "#,
+            )?;
+            let rows = stmt.query_map(params![session_id], |row| {
+                let consented_i: i64 = row.get(6)?;
+                let created_s: String = row.get(7)?;
+                Ok(EvidenceItem {
+                    id: row.get(0)?,
+                    session_id: row.get(1)?,
+                    related_result_id: row.get(2)?,
+                    kind: row.get(3)?,
+                    file_path: row.get(4)?,
+                    sha256: row.get(5)?,
+                    user_consented: consented_i != 0,
+                    created_at: parse_rfc3339(&created_s)?,
+                })
+            })?;
+            let mut out = Vec::new();
+            for r in rows {
+                out.push(r?);
+            }
+            Ok(out)
+        })
+    }
+
+    pub fn add_user_note(&self, session_id: &str, scope: &str, content: &str) -> StorageResult<()> {
+        self.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO user_notes (id, session_id, scope, content, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    Uuid::new_v4().to_string(),
+                    session_id,
+                    scope,
+                    content,
+                    Utc::now().to_rfc3339(),
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn list_user_notes(&self, session_id: &str, scope: &str) -> StorageResult<Vec<String>> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT content FROM user_notes WHERE session_id = ?1 AND scope = ?2 ORDER BY created_at DESC",
+            )?;
+            let rows = stmt.query_map(params![session_id, scope], |r| r.get::<_, String>(0))?;
             let mut out = Vec::new();
             for r in rows {
                 out.push(r?);

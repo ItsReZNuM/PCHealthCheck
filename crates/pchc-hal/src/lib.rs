@@ -4,7 +4,10 @@
 //! A future Bootable Edition will implement these traits in `pchc-platform-linux`.
 
 use async_trait::async_trait;
-use pchc_core::{AudioMicSampleResult, AudioTestMode, StorageSmartSnapshot, SystemInventory};
+use pchc_core::{
+    AdditionalHardwareItem, AudioMicSampleResult, AudioTestMode, FirmwareSecurityReport,
+    OsHealthReport, StorageSmartSnapshot, SystemInventory,
+};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -211,6 +214,23 @@ pub trait InteractivePeripheralHal: Send + Sync {
     async fn inspect_network_and_bluetooth(&self) -> Result<NetworkEnvironmentSnapshot, HalError>;
     async fn ping_local_gateway(&self, target_ip: &str) -> Result<LocalNetworkPingResult, HalError>;
     async fn probe_internet_reachability(&self) -> Result<LocalNetworkPingResult, HalError>;
+}
+
+/// Abstract Phase 5 read-only Firmware, Security, OS Log, and Additional Hardware audits.
+#[async_trait]
+pub trait SystemAuditHal: Send + Sync {
+    async fn inspect_firmware_and_security(
+        &self,
+        inventory: Option<&SystemInventory>,
+    ) -> Result<FirmwareSecurityReport, HalError>;
+    async fn inspect_windows_os_and_logs(
+        &self,
+        inventory: Option<&SystemInventory>,
+    ) -> Result<OsHealthReport, HalError>;
+    async fn inspect_additional_hardware(
+        &self,
+        inventory: Option<&SystemInventory>,
+    ) -> Result<Vec<AdditionalHardwareItem>, HalError>;
 }
 
 /// Abstract hardware discovery interface implemented per target OS.

@@ -1,0 +1,526 @@
+//! Independent Benchmark & Stress Testing Engine (`pchc-stress`).
+//!
+//! Enforces:
+//! - Explicit user consent before heavy stress workloads
+//! - Mutual-exclusion lock preventing distorting concurrent runs
+//! - 500ms thermal safety watchdog with automatic temperature cutoff
+//! - Pause / Resume / Stop cancellation support
+
+mod gpu_viewport;
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use chrono::Utc;
+use pchc_core::{
+    BenchmarkAndStressRecord, SensorComponent, StressIntensity, StressProgressSnapshot,
+    StressRunConfig, StressTestKind, TemperatureSample,
+};
+use pchc_hal::PlatformTelemetryHal;
+use thiserror::Error;
+use tokio::sync::{Mutex, RwLock};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+#[derive(Debug, Error)]
+pub enum StressError {
+    #[error("explicit user consent is required before running heavy stress tests")]
+    ConsentRequired,
+
+    #[error("another benchmark or stress test is already running ({0})")]
+    ConflictActive(String),
+
+    #[error("stress test aborted: {0}")]
+    Aborted(String),
+}
+
+pub type StressResult<T> = Result<T, StressError>;
+
+pub struct StressEngine {
+    active_lock: Arc<Mutex<Option<StressTestKind>>>,
+    paused: Arc<AtomicBool>,
+    cancel_token: RwLock<Option<CancellationToken>>,
+    progress: Arc<RwLock<StressProgressSnapshot>>,
+}
+
+impl Default for StressEngine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl StressEngine {
+    pub fn new() -> Self {
+        Self {
+            active_lock: Arc::new(Mutex::new(None)),
+            paused: Arc::new(AtomicBool::new(false)),
+            cancel_token: RwLock::new(None),
+            progress: Arc::new(RwLock::new(StressProgressSnapshot {
+                running: false,
+                paused: false,
+                active_kind: None,
+                elapsed_secs: 0.0,
+                total_secs: 0,
+                progress_pct: 0.0,
+                latest_cpu_temp_c: None,
+                latest_gpu_temp_c: None,
+                latest_clock_mhz: None,
+                operations_metric: "Idle".to_string(),
+                warning_or_abort: None,
+            })),
+        }
+    }
+
+    pub async fn get_progress(&self) -> StressProgressSnapshot {
+        self.progress.read().await.clone()
+    }
+
+    pub async fn set_paused(&self, pause: bool) {
+        self.paused.store(pause, Ordering::SeqCst);
+        let mut p = self.progress.write().await;
+        p.paused = pause;
+    }
+
+    pub async fn stop_active(&self) -> bool {
+        if let Some(tok) = self.cancel_token.read().await.as_ref() {
+            tok.cancel();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Executes a controlled benchmark or stress test with thermal watchdog and conflict lock.
+    pub async fn run_stress_or_benchmark(
+        &self,
+        hal: &dyn PlatformTelemetryHal,
+        config: StressRunConfig,
+    ) -> StressResult<(BenchmarkAndStressRecord, Vec<TemperatureSample>)> {
+        let is_heavy = matches!(
+            config.kind,
+            StressTestKind::CpuStress
+                | StressTestKind::GpuStress
+                | StressTestKind::ThermalCombinedStress
+                | StressTestKind::BatteryDischargeMonitor
+        );
+        if is_heavy && !config.user_consented {
+            return Err(StressError::ConsentRequired);
+        }
+
+        // Mutual-exclusion resource lock (Section 22)
+        {
+            let mut lock = self.active_lock.lock().await;
+            if let Some(existing) = *lock {
+                return Err(StressError::ConflictActive(format!("{existing:?}")));
+            }
+            *lock = Some(config.kind);
+        }
+
+        let res = self.execute_locked(hal, config).await;
+
+        // Always release resource lock and reset progress running flag
+        *self.active_lock.lock().await = None;
+        *self.cancel_token.write().await = None;
+        self.paused.store(false, Ordering::SeqCst);
+        {
+            let mut p = self.progress.write().await;
+            p.running = false;
+            p.paused = false;
+        }
+        res
+    }
+
+    async fn execute_locked(
+        &self,
+        hal: &dyn PlatformTelemetryHal,
+        config: StressRunConfig,
+    ) -> StressResult<(BenchmarkAndStressRecord, Vec<TemperatureSample>)> {
+        let cancel = CancellationToken::new();
+        *self.cancel_token.write().await = Some(cancel.clone());
+        self.paused.store(false, Ordering::SeqCst);
+
+        let duration_secs = config.duration_secs.clamp(2, 1800);
+        let intensity_threads = match config.intensity {
+            StressIntensity::Low => (rayon::current_num_threads() / 2).max(1),
+            StressIntensity::Medium => (rayon::current_num_threads() * 3 / 4).max(1),
+            StressIntensity::High => rayon::current_num_threads().max(1),
+        };
+        let intensity_level = match config.intensity {
+            StressIntensity::Low => 1u32,
+            StressIntensity::Medium => 2u32,
+            StressIntensity::High => 3u32,
+        };
+
+        {
+            let mut p = self.progress.write().await;
+            *p = StressProgressSnapshot {
+                running: true,
+                paused: false,
+                active_kind: Some(config.kind),
+                elapsed_secs: 0.0,
+                total_secs: duration_secs,
+                progress_pct: 0.0,
+                latest_cpu_temp_c: None,
+                latest_gpu_temp_c: None,
+                latest_clock_mhz: None,
+                operations_metric: "Starting workload...".to_string(),
+                warning_or_abort: None,
+            };
+        }
+
+        let ops_counter = Arc::new(AtomicU64::new(0));
+        let worker_cancel = cancel.clone();
+        let worker_paused = Arc::clone(&self.paused);
+        let worker_ops = Arc::clone(&ops_counter);
+
+        let cpu_worker = if matches!(
+            config.kind,
+            StressTestKind::CpuStress | StressTestKind::ThermalCombinedStress | StressTestKind::RamStress
+        ) {
+            let is_ram = config.kind == StressTestKind::RamStress;
+            Some(std::thread::spawn(move || {
+                run_cpu_or_ram_stress_loop(
+                    duration_secs,
+                    intensity_threads,
+                    is_ram,
+                    worker_paused,
+                    worker_cancel,
+                    worker_ops,
+                );
+            }))
+        } else {
+            None
+        };
+
+        let gpu_frames = Arc::new(AtomicU64::new(0));
+        let gpu_viewport_handle = if config.launch_visual_gpu_window
+            && matches!(
+                config.kind,
+                StressTestKind::GpuStress | StressTestKind::ThermalCombinedStress
+            ) {
+            Some(gpu_viewport::spawn_gpu_stress_viewport(
+                duration_secs,
+                intensity_level,
+                Arc::clone(&self.paused),
+                cancel.clone(),
+                Arc::clone(&gpu_frames),
+            ))
+        } else {
+            None
+        };
+
+        let mut samples = Vec::new();
+        let mut aborted_reason: Option<String> = None;
+        let started = Instant::now();
+        let mut active_secs = 0.0_f64;
+        let mut last_tick = Instant::now();
+
+        while active_secs < duration_secs as f64 {
+            if cancel.is_cancelled() {
+                aborted_reason = Some("Stopped by user".to_string());
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+
+            let now_inst = Instant::now();
+            let dt = now_inst.duration_since(last_tick).as_secs_f64();
+            last_tick = now_inst;
+            if !self.paused.load(Ordering::Relaxed) {
+                active_secs += dt;
+            }
+
+            let cpu_t = hal.sample_cpu_telemetry().await.ok();
+            let gpu_t = hal.sample_gpu_telemetry().await.unwrap_or_default();
+
+            let cpu_temp = cpu_t.as_ref().and_then(|c| c.acpi_temp_celsius);
+            let cpu_clk = cpu_t.as_ref().and_then(|c| c.current_clock_mhz);
+            let gpu_temp = gpu_t.iter().filter_map(|g| g.temp_celsius).reduce(f32::max);
+
+            let now_utc = Utc::now();
+            if let Some(ref ct) = cpu_t {
+                samples.push(TemperatureSample {
+                    sampled_at: now_utc,
+                    sensor_id: "stress:cpu".to_string(),
+                    sensor_label: "CPU Thermal/Clock".to_string(),
+                    component: SensorComponent::Cpu,
+                    value_celsius: ct.acpi_temp_celsius,
+                    fan_rpm: None,
+                    power_watts: ct.package_power_watts,
+                    clock_mhz: ct.current_clock_mhz,
+                    throttling_flags: ct.perf_limit_pct.map(|v| format!("Limit={v:.0}%")),
+                });
+            }
+            for g in &gpu_t {
+                samples.push(TemperatureSample {
+                    sampled_at: now_utc,
+                    sensor_id: format!("stress:gpu:{}", g.adapter_index),
+                    sensor_label: g.name.clone(),
+                    component: SensorComponent::Gpu,
+                    value_celsius: g.temp_celsius,
+                    fan_rpm: g.fan_rpm,
+                    power_watts: g.power_watts,
+                    clock_mhz: g.core_clock_mhz.map(|c| c as f32),
+                    throttling_flags: (!g.throttling_reasons.is_empty())
+                        .then(|| g.throttling_reasons.join(", ")),
+                });
+            }
+
+            // Thermal safety watchdog cutoff!
+            if let Some(t) = cpu_temp
+                && t >= config.max_temp_cutoff_c
+            {
+                let msg = format!(
+                    "Thermal safety cutoff triggered: CPU temp {t:.1} °C >= {:.1} °C limit",
+                    config.max_temp_cutoff_c
+                );
+                aborted_reason = Some(msg);
+                cancel.cancel();
+                break;
+            }
+            if let Some(t) = gpu_temp
+                && t >= config.max_temp_cutoff_c
+            {
+                let msg = format!(
+                    "Thermal safety cutoff triggered: GPU temp {t:.1} °C >= {:.1} °C limit",
+                    config.max_temp_cutoff_c
+                );
+                aborted_reason = Some(msg);
+                cancel.cancel();
+                break;
+            }
+
+            let ops_now = ops_counter.load(Ordering::Relaxed);
+            let frames_now = gpu_frames.load(Ordering::Relaxed);
+            let metric_str = if frames_now > 0 {
+                format!("{frames_now} 3D frames rendered · {ops_now} M-ops")
+            } else {
+                format!("{ops_now} M-ops completed")
+            };
+
+            let mut p = self.progress.write().await;
+            p.elapsed_secs = active_secs.min(duration_secs as f64);
+            p.progress_pct = ((active_secs / duration_secs as f64) * 100.0).clamp(0.0, 100.0) as f32;
+            p.latest_cpu_temp_c = cpu_temp;
+            p.latest_gpu_temp_c = gpu_temp;
+            p.latest_clock_mhz = cpu_clk;
+            p.operations_metric = metric_str;
+            p.warning_or_abort = aborted_reason.clone();
+        }
+
+        cancel.cancel();
+        if let Some(h) = cpu_worker {
+            let _ = h.join();
+        }
+        if let Some(vh) = gpu_viewport_handle {
+            let _ = vh.join();
+        }
+
+        let peak_cpu = samples
+            .iter()
+            .filter(|s| s.component == SensorComponent::Cpu)
+            .filter_map(|s| s.value_celsius)
+            .reduce(f32::max);
+        let peak_gpu = samples
+            .iter()
+            .filter(|s| s.component == SensorComponent::Gpu)
+            .filter_map(|s| s.value_celsius)
+            .reduce(f32::max);
+
+        let total_ops = ops_counter.load(Ordering::Relaxed);
+        let total_frames = gpu_frames.load(Ordering::Relaxed);
+
+        let record = BenchmarkAndStressRecord {
+            id: Uuid::new_v4().to_string(),
+            engine_type: if is_stress_kind(config.kind) {
+                "Stress".to_string()
+            } else {
+                "Benchmark".to_string()
+            },
+            test_name: format!("{:?}", config.kind),
+            config: serde_json::to_value(&config).unwrap_or_default(),
+            metrics: serde_json::json!({
+                "total_mops": total_ops,
+                "gpu_frames_rendered": total_frames,
+                "peak_cpu_temp_c": peak_cpu,
+                "peak_gpu_temp_c": peak_gpu,
+                "samples_collected": samples.len(),
+                "effective_active_secs": active_secs,
+            }),
+            reference_comparison: None,
+            aborted_reason,
+            executed_at: Utc::now(),
+            duration_ms: started.elapsed().as_millis() as u64,
+        };
+
+        Ok((record, samples))
+    }
+}
+
+fn is_stress_kind(kind: StressTestKind) -> bool {
+    !matches!(kind, StressTestKind::StorageBenchmark)
+}
+
+fn run_cpu_or_ram_stress_loop(
+    duration_secs: u64,
+    threads: usize,
+    ram_mode: bool,
+    paused: Arc<AtomicBool>,
+    cancel: CancellationToken,
+    ops_counter: Arc<AtomicU64>,
+) {
+    let deadline = Instant::now() + Duration::from_secs(duration_secs + 30);
+    if let Ok(pool) = rayon::ThreadPoolBuilder::new().num_threads(threads).build() {
+        pool.scope(|s| {
+            for tid in 0..threads {
+                let c = cancel.clone();
+                let p = Arc::clone(&paused);
+                let ops = Arc::clone(&ops_counter);
+                s.spawn(move |_| {
+                    let mut buf = if ram_mode {
+                        vec![0xA5A5_5A5A_u64; 1024 * 1024] // 8 MB per thread
+                    } else {
+                        Vec::new()
+                    };
+                    let mut x = (tid as u64).wrapping_add(0x9E37_79B9);
+                    while !c.is_cancelled() && Instant::now() < deadline {
+                        if p.load(Ordering::Relaxed) {
+                            std::thread::sleep(Duration::from_millis(80));
+                            continue;
+                        }
+                        if ram_mode && !buf.is_empty() {
+                            for slot in buf.iter_mut().step_by(8) {
+                                *slot = slot.wrapping_add(x);
+                            }
+                            ops.fetch_add(1, Ordering::Relaxed);
+                        } else {
+                            for i in 0..2_000_000u64 {
+                                x = x.wrapping_mul(6364136223846793005).wrapping_add(i);
+                            }
+                            std::hint::black_box(x);
+                            ops.fetch_add(2, Ordering::Relaxed);
+                        }
+                    }
+                });
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use async_trait::async_trait;
+    use pchc_core::{InspectionProfile, StorageSmartSnapshot};
+    use pchc_hal::{
+        BatteryLiveSnapshot, BatteryReportHistoryEntry, CpuTelemetrySnapshot, GpuTelemetrySnapshot,
+        HalError,
+    };
+
+    struct HotMockHal {
+        temp_c: f32,
+    }
+
+    #[async_trait]
+    impl PlatformTelemetryHal for HotMockHal {
+        async fn sample_cpu_telemetry(&self) -> Result<CpuTelemetrySnapshot, HalError> {
+            Ok(CpuTelemetrySnapshot {
+                total_usage_pct: Some(100.0),
+                per_core_usage_pct: vec![],
+                current_clock_mhz: Some(3500.0),
+                max_clock_mhz: Some(4000.0),
+                perf_limit_pct: Some(100.0),
+                acpi_temp_celsius: Some(self.temp_c),
+                package_power_watts: None,
+                note: None,
+            })
+        }
+        async fn sample_gpu_telemetry(&self) -> Result<Vec<GpuTelemetrySnapshot>, HalError> {
+            Ok(vec![])
+        }
+        async fn read_storage_smart(&self) -> Result<Vec<StorageSmartSnapshot>, HalError> {
+            Ok(vec![])
+        }
+        async fn read_battery_live(&self) -> Result<BatteryLiveSnapshot, HalError> {
+            Ok(BatteryLiveSnapshot {
+                present: false,
+                count: 0,
+                name: None,
+                manufacturer: None,
+                chemistry: None,
+                serial_number: None,
+                ac_online: Some(true),
+                charging: None,
+                discharging: None,
+                critical: None,
+                voltage_mv: None,
+                rate_mw: None,
+                current_capacity_mwh: None,
+                design_capacity_mwh: None,
+                full_charge_capacity_mwh: None,
+                cycle_count: None,
+                temperature_celsius: None,
+                estimated_runtime_mins: None,
+                notes: vec![],
+            })
+        }
+        async fn run_battery_report_history(
+            &self,
+        ) -> Result<Vec<BatteryReportHistoryEntry>, HalError> {
+            Ok(vec![])
+        }
+        async fn run_elevated_storage_smart(&self) -> Result<Vec<StorageSmartSnapshot>, HalError> {
+            Ok(vec![])
+        }
+    }
+
+    #[tokio::test]
+    async fn heavy_stress_rejects_without_user_consent() {
+        let engine = StressEngine::new();
+        let hal = HotMockHal { temp_c: 55.0 };
+        let res = engine
+            .run_stress_or_benchmark(
+                &hal,
+                StressRunConfig {
+                    kind: StressTestKind::CpuStress,
+                    profile: InspectionProfile::StandardInspection,
+                    duration_secs: 2,
+                    intensity: StressIntensity::Low,
+                    max_temp_cutoff_c: 95.0,
+                    user_consented: false,
+                    launch_visual_gpu_window: false,
+                },
+            )
+            .await;
+        assert!(matches!(res, Err(StressError::ConsentRequired)));
+    }
+
+    #[tokio::test]
+    async fn thermal_watchdog_aborts_above_cutoff() {
+        let engine = StressEngine::new();
+        let hal = HotMockHal { temp_c: 99.0 };
+        let res = engine
+            .run_stress_or_benchmark(
+                &hal,
+                StressRunConfig {
+                    kind: StressTestKind::CpuStress,
+                    profile: InspectionProfile::StandardInspection,
+                    duration_secs: 5,
+                    intensity: StressIntensity::Low,
+                    max_temp_cutoff_c: 90.0,
+                    user_consented: true,
+                    launch_visual_gpu_window: false,
+                },
+            )
+            .await;
+        assert!(res.is_ok());
+        if let Ok((rec, _)) = res {
+            assert!(
+                rec.aborted_reason
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("Thermal safety cutoff")
+            );
+        }
+    }
+}

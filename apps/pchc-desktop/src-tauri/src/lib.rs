@@ -3,9 +3,11 @@ use std::sync::Arc;
 
 use pchc_app_core::{AppFacade, AppRuntimeInfo, LiveTelemetrySnapshot, logging::init_logging};
 use pchc_core::{
-    AdvertisedSpec, AppIdentity, AudioMicSampleResult, AudioTestMode, ConfidenceLevel,
-    CreateSessionRequest, DiagnosticOutcome, InspectionCategory, InspectionSession,
-    ModuleDescriptor, PeripheralGuide, PortKind, SessionDetail, SessionStatus, Severity,
+    AdditionalHardwareItem, AdvertisedSpec, AppIdentity, AudioMicSampleResult, AudioTestMode,
+    BenchmarkAndStressRecord, ConfidenceLevel, CreateSessionRequest, DiagnosticOutcome,
+    EvidenceItem, FirmwareSecurityReport, InspectionCategory, InspectionSession, ModuleDescriptor,
+    OsHealthReport, PeripheralGuide, PhysicalInspectionEntry, PortKind, RefurbishmentFinding,
+    SessionDetail, SessionStatus, Severity, StressProgressSnapshot, StressRunConfig,
     SystemInventory, TemperatureSample, TestStatus, WorkflowStepDefinition,
 };
 use pchc_hal::{
@@ -274,6 +276,162 @@ fn record_interactive_outcome(
 }
 
 #[tauri::command]
+async fn get_stress_progress(state: State<'_, DesktopState>) -> Result<StressProgressSnapshot, String> {
+    Ok(state.facade.get_stress_progress().await)
+}
+
+#[tauri::command]
+async fn set_stress_paused(state: State<'_, DesktopState>, paused: bool) -> Result<(), String> {
+    state.facade.set_stress_paused(paused).await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn stop_stress_test(state: State<'_, DesktopState>) -> Result<bool, String> {
+    Ok(state.facade.stop_stress_test().await)
+}
+
+#[tauri::command]
+async fn run_stress_or_benchmark(
+    state: State<'_, DesktopState>,
+    session_id: Option<String>,
+    config: StressRunConfig,
+) -> Result<BenchmarkAndStressRecord, String> {
+    state
+        .facade
+        .run_stress_or_benchmark(session_id.as_deref(), config)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn list_benchmarks_and_stress(
+    state: State<'_, DesktopState>,
+    session_id: String,
+) -> Result<Vec<BenchmarkAndStressRecord>, String> {
+    state
+        .facade
+        .list_benchmarks_and_stress(&session_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn inspect_firmware_and_security(
+    state: State<'_, DesktopState>,
+) -> Result<FirmwareSecurityReport, String> {
+    state
+        .facade
+        .inspect_firmware_and_security()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn inspect_windows_os_and_logs(
+    state: State<'_, DesktopState>,
+) -> Result<OsHealthReport, String> {
+    state
+        .facade
+        .inspect_windows_os_and_logs()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn inspect_additional_hardware(
+    state: State<'_, DesktopState>,
+) -> Result<Vec<AdditionalHardwareItem>, String> {
+    state
+        .facade
+        .inspect_additional_hardware()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_physical_inspection_items(
+    state: State<'_, DesktopState>,
+    session_id: Option<String>,
+) -> Result<Vec<PhysicalInspectionEntry>, String> {
+    state
+        .facade
+        .get_physical_inspection_items(session_id.as_deref())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn save_physical_inspection_item(
+    state: State<'_, DesktopState>,
+    session_id: String,
+    entry: PhysicalInspectionEntry,
+) -> Result<Vec<PhysicalInspectionEntry>, String> {
+    state
+        .facade
+        .save_physical_inspection_item(&session_id, entry)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn attach_photo_evidence(
+    state: State<'_, DesktopState>,
+    session_id: String,
+    item_key: String,
+    filename: String,
+    bytes: Vec<u8>,
+) -> Result<EvidenceItem, String> {
+    state
+        .facade
+        .attach_photo_evidence_from_base64(&session_id, &item_key, &filename, &bytes)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn list_session_evidence(
+    state: State<'_, DesktopState>,
+    session_id: String,
+) -> Result<Vec<EvidenceItem>, String> {
+    state
+        .facade
+        .list_session_evidence(&session_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn add_repair_documentation_note(
+    state: State<'_, DesktopState>,
+    session_id: String,
+    note: String,
+) -> Result<Vec<String>, String> {
+    state
+        .facade
+        .add_repair_documentation_note(&session_id, &note)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn list_repair_documentation_notes(
+    state: State<'_, DesktopState>,
+    session_id: String,
+) -> Result<Vec<String>, String> {
+    state
+        .facade
+        .list_repair_documentation_notes(&session_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn assess_refurbishment_history(
+    state: State<'_, DesktopState>,
+    session_id: Option<String>,
+) -> Result<Vec<RefurbishmentFinding>, String> {
+    state
+        .facade
+        .assess_refurbishment_history(session_id.as_deref())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn run_hardware_discovery(
     state: State<'_, DesktopState>,
 ) -> Result<SystemInventory, String> {
@@ -406,6 +564,7 @@ pub fn run() {
             let facade = Arc::new(AppFacade::initialize(
                 hal.clone(),
                 hal.clone(),
+                hal.clone(),
                 hal,
                 store,
                 app_data_dir,
@@ -442,6 +601,21 @@ pub fn run() {
             ping_local_gateway,
             probe_internet_reachability,
             record_interactive_outcome,
+            get_stress_progress,
+            set_stress_paused,
+            stop_stress_test,
+            run_stress_or_benchmark,
+            list_benchmarks_and_stress,
+            inspect_firmware_and_security,
+            inspect_windows_os_and_logs,
+            inspect_additional_hardware,
+            get_physical_inspection_items,
+            save_physical_inspection_item,
+            attach_photo_evidence,
+            list_session_evidence,
+            add_repair_documentation_note,
+            list_repair_documentation_notes,
+            assess_refurbishment_history,
             run_hardware_discovery,
             get_latest_inventory,
             start_new_session,

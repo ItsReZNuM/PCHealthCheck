@@ -478,3 +478,141 @@ export interface NetworkEnvironmentSnapshot {
     note: string | null;
   };
 }
+
+export type StressTestKind =
+  | "CPU_STRESS"
+  | "GPU_STRESS"
+  | "RAM_STRESS"
+  | "STORAGE_BENCHMARK"
+  | "STORAGE_INTEGRITY"
+  | "THERMAL_COMBINED_STRESS"
+  | "NETWORK_LOCAL_STRESS"
+  | "AUDIO_STRESS"
+  | "BATTERY_DISCHARGE_MONITOR";
+
+export type StressIntensity = "LOW" | "MEDIUM" | "HIGH";
+
+export interface StressRunConfig {
+  kind: StressTestKind;
+  profile: InspectionProfile;
+  duration_secs: number;
+  intensity: StressIntensity;
+  max_temp_cutoff_c: number;
+  user_consented: boolean;
+  launch_visual_gpu_window: boolean;
+}
+
+export interface StressProgressSnapshot {
+  running: boolean;
+  paused: boolean;
+  active_kind: StressTestKind | null;
+  elapsed_secs: number;
+  total_secs: number;
+  progress_pct: number;
+  latest_cpu_temp_c: number | null;
+  latest_gpu_temp_c: number | null;
+  latest_clock_mhz: number | null;
+  operations_metric: string;
+  warning_or_abort: string | null;
+}
+
+export interface BenchmarkAndStressRecord {
+  id: string;
+  engine_type: string;
+  test_name: string;
+  config: Record<string, unknown>;
+  metrics: Record<string, unknown>;
+  reference_comparison: string | null;
+  aborted_reason: string | null;
+  executed_at: string;
+  duration_ms: number;
+}
+
+export interface FirmwareSecurityReport {
+  firmware_mode: string;
+  bios_vendor: string | null;
+  bios_version: string | null;
+  secure_boot_enabled: boolean | null;
+  tpm_present: boolean | null;
+  tpm_enabled: boolean | null;
+  tpm_spec_version: string | null;
+  virtualization_firmware_enabled: boolean | null;
+  driver_signature_enforced: boolean | null;
+  bitlocker_status: string | null;
+  defender_realtime_enabled: boolean | null;
+  firewall_profiles_enabled: string[];
+  windows_activation: string | null;
+  pnp_error_count: number;
+  read_only_verified: boolean;
+  notes: string[];
+}
+
+export interface OsHealthReport {
+  os_name: string;
+  os_version: string;
+  os_build: string | null;
+  activation_status: string | null;
+  missing_or_problem_drivers: string[];
+  unknown_devices_count: number;
+  installed_hotfixes_count: number | null;
+  latest_hotfix_date: string | null;
+  pending_reboot_for_update: boolean | null;
+  critical_events_30d: number;
+  unexpected_shutdowns_41_30d: number;
+  bsod_events_1001_30d: number;
+  minidump_files_count: number;
+  whea_hardware_errors_30d: number;
+  disk_fs_errors_30d: number;
+  system_drive_free_gb: number | null;
+  system_drive_total_gb: number | null;
+  startup_entries_count: number;
+  software_vs_hardware_summary: string;
+  notes: string[];
+}
+
+export interface AdditionalHardwareItem {
+  key: string;
+  name: string;
+  detected: boolean;
+  auto_capable: boolean;
+  status: TestStatus;
+  detail: string;
+}
+
+export type PhysicalConditionSeverity =
+  | "NONE"
+  | "MINOR"
+  | "MODERATE"
+  | "SEVERE"
+  | "CRITICAL"
+  | "SKIPPED";
+
+export interface PhysicalInspectionEntry {
+  item_key: string;
+  label: string;
+  severity: PhysicalConditionSeverity;
+  notes: string;
+  evidence_ids: string[];
+  updated_at: string;
+}
+
+export interface EvidenceItem {
+  id: string;
+  session_id: string;
+  related_result_id: string | null;
+  kind: string;
+  file_path: string;
+  sha256: string;
+  user_consented: boolean;
+  created_at: string;
+}
+
+export interface RefurbishmentFinding {
+  area: string;
+  assessment: string;
+  evidence: string[];
+  confidence: "LOW" | "MEDIUM" | "HIGH" | "DEFINITIVE";
+  technical_explanation: string;
+  error_margin_note: string;
+  recommended_followup: string;
+}

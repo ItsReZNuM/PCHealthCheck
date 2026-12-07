@@ -1,14 +1,18 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  AdditionalHardwareItem,
   AdvertisedSpec,
   AppIdentity,
   AppRuntimeInfo,
   AudioMicSampleResult,
   AudioTestMode,
+  BenchmarkAndStressRecord,
   CameraDeviceDescriptor,
   CreateSessionRequest,
   DetailedDisplayInfo,
   DiagnosticOutcome,
+  EvidenceItem,
+  FirmwareSecurityReport,
   InputHardwareCapabilities,
   InspectionSession,
   LiveTelemetrySnapshot,
@@ -16,10 +20,15 @@ import type {
   ModuleDescriptor,
   MountedVolumeInfo,
   NetworkEnvironmentSnapshot,
+  OsHealthReport,
   PeripheralGuide,
+  PhysicalInspectionEntry,
   PortKind,
+  RefurbishmentFinding,
   SessionDetail,
   SessionStatus,
+  StressProgressSnapshot,
+  StressRunConfig,
   SystemInventory,
   TemperatureSample,
   TestStatus,
@@ -106,4 +115,40 @@ export const api = {
   exportSessionBundle: (sessionId: string, filename?: string) =>
     invoke<string>("export_session_bundle", { sessionId, filename: filename ?? null }),
   backupDatabase: () => invoke<string>("backup_database"),
+  getStressProgress: () => invoke<StressProgressSnapshot>("get_stress_progress"),
+  setStressPaused: (paused: boolean) => invoke<void>("set_stress_paused", { paused }),
+  stopStressTest: () => invoke<boolean>("stop_stress_test"),
+  runStressOrBenchmark: (sessionId: string | null, config: StressRunConfig) =>
+    invoke<BenchmarkAndStressRecord>("run_stress_or_benchmark", { sessionId, config }),
+  listBenchmarksAndStress: (sessionId: string) =>
+    invoke<BenchmarkAndStressRecord[]>("list_benchmarks_and_stress", { sessionId }),
+  inspectFirmwareAndSecurity: () =>
+    invoke<FirmwareSecurityReport>("inspect_firmware_and_security"),
+  inspectWindowsOsAndLogs: () => invoke<OsHealthReport>("inspect_windows_os_and_logs"),
+  inspectAdditionalHardware: () =>
+    invoke<AdditionalHardwareItem[]>("inspect_additional_hardware"),
+  getPhysicalInspectionItems: (sessionId: string | null) =>
+    invoke<PhysicalInspectionEntry[]>("get_physical_inspection_items", { sessionId }),
+  savePhysicalInspectionItem: (sessionId: string, entry: PhysicalInspectionEntry) =>
+    invoke<PhysicalInspectionEntry[]>("save_physical_inspection_item", { sessionId, entry }),
+  attachPhotoEvidence: (
+    sessionId: string,
+    itemKey: string,
+    filename: string,
+    bytes: number[]
+  ) =>
+    invoke<EvidenceItem>("attach_photo_evidence", {
+      sessionId,
+      itemKey,
+      filename,
+      bytes,
+    }),
+  listSessionEvidence: (sessionId: string) =>
+    invoke<EvidenceItem[]>("list_session_evidence", { sessionId }),
+  addRepairDocumentationNote: (sessionId: string, note: string) =>
+    invoke<string[]>("add_repair_documentation_note", { sessionId, note }),
+  listRepairDocumentationNotes: (sessionId: string) =>
+    invoke<string[]>("list_repair_documentation_notes", { sessionId }),
+  assessRefurbishmentHistory: (sessionId: string | null) =>
+    invoke<RefurbishmentFinding[]>("assess_refurbishment_history", { sessionId }),
 };

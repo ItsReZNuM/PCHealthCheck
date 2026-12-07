@@ -13,6 +13,7 @@ pchc-core = { path = "../pchc-core" }
 pchc-diagnostics = { path = "../pchc-diagnostics" }
 pchc-hal = { path = "../pchc-hal" }
 pchc-storage = { path = "../pchc-storage" }
+pchc-stress = { path = "../pchc-stress" }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

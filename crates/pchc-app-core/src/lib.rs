@@ -7,23 +7,26 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use pchc_core::{
-    AdvertisedSpec, AppIdentity, AudioMicSampleResult, AudioTestMode, ConfidenceLevel,
-    CreateSessionRequest, DiagnosticOutcome, ExportedSessionBundle, InspectionCategory,
-    InspectionSession, ModuleDescriptor, PeripheralGuide, PortKind, SessionDetail, SessionStatus,
-    Severity, SpecMismatch, SystemInventory, TemperatureSample, TestStatus,
-    WorkflowStepDefinition, build_peripheral_guide, canonical_workflow_steps,
-    compare_advertised_spec,
+    AdditionalHardwareItem, AdvertisedSpec, AppIdentity, AudioMicSampleResult, AudioTestMode,
+    BenchmarkAndStressRecord, ConfidenceLevel, CreateSessionRequest, DiagnosticOutcome,
+    EvidenceItem, ExportedSessionBundle, FirmwareSecurityReport, InspectionCategory,
+    InspectionSession, ModuleDescriptor, OsHealthReport, PeripheralGuide, PhysicalConditionSeverity,
+    PhysicalInspectionEntry, PortKind, RefurbishmentFinding, SessionDetail, SessionStatus,
+    Severity, SpecMismatch, StressProgressSnapshot, StressRunConfig, SystemInventory,
+    TemperatureSample, TestStatus, WorkflowStepDefinition, build_peripheral_guide,
+    canonical_workflow_steps, compare_advertised_spec, default_physical_inspection_catalog,
 };
 use pchc_diagnostics::{
-    DiagError, battery, cpu, gpu, phase3_module_descriptors, ram, storage, thermal,
+    DiagError, battery, cpu, gpu, phase3_module_descriptors, ram, refurbishment, storage, thermal,
 };
 use pchc_hal::{
     BatteryLiveSnapshot, CameraDeviceDescriptor, CpuTelemetrySnapshot, DetailedDisplayInfo,
     GpuTelemetrySnapshot, HalError, HardwareDiscoveryHal, InputHardwareCapabilities,
     InteractivePeripheralHal, LocalNetworkPingResult, MountedVolumeInfo,
-    NetworkEnvironmentSnapshot, PlatformTelemetryHal, UsbPortTopologyEntry,
+    NetworkEnvironmentSnapshot, PlatformTelemetryHal, SystemAuditHal, UsbPortTopologyEntry,
 };
 use pchc_storage::{SqliteStore, StorageError};
+use pchc_stress::{StressEngine, StressError};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -40,6 +43,9 @@ pub enum AppError {
 
     #[error("diagnostic error: {0}")]
     Diagnostic(#[from] DiagError),
+
+    #[error("stress engine error: {0}")]
+    Stress(#[from] StressError),
 
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
@@ -76,6 +82,8 @@ pub struct AppFacade {
     hal: Arc<dyn HardwareDiscoveryHal>,
     telemetry_hal: Arc<dyn PlatformTelemetryHal>,
     interactive_hal: Arc<dyn InteractivePeripheralHal>,
+    audit_hal: Arc<dyn SystemAuditHal>,
+    stress_engine: Arc<StressEngine>,
     store: SqliteStore,
     data_dir: PathBuf,
     logs_dir: PathBuf,
@@ -90,6 +98,7 @@ impl AppFacade {
         hal: Arc<dyn HardwareDiscoveryHal>,
         telemetry_hal: Arc<dyn PlatformTelemetryHal>,
         interactive_hal: Arc<dyn InteractivePeripheralHal>,
+        audit_hal: Arc<dyn SystemAuditHal>,
         store: SqliteStore,
         data_dir: PathBuf,
         logs_dir: PathBuf,
@@ -105,6 +114,8 @@ impl AppFacade {
             hal,
             telemetry_hal,
             interactive_hal,
+            audit_hal,
+            stress_engine: Arc::new(StressEngine::new()),
             store,
             data_dir,
             logs_dir,
@@ -379,6 +390,187 @@ impl AppFacade {
             self.store.save_diagnostic_result(sid, &outcome)?;
         }
         Ok(outcome)
+    }
+
+    // --- Phase 5: Stress, Benchmarking, Firmware/OS Audits, Physical & Refurbishment ---
+
+    pub async fn get_stress_progress(&self) -> StressProgressSnapshot {
+        self.stress_engine.get_progress().await
+    }
+
+    pub async fn set_stress_paused(&self, paused: bool) {
+        self.stress_engine.set_paused(paused).await;
+    }
+
+    pub async fn stop_stress_test(&self) -> bool {
+        self.stress_engine.stop_active().await
+    }
+
+    pub async fn run_stress_or_benchmark(
+        &self,
+        session_id: Option<&str>,
+        config: StressRunConfig,
+    ) -> AppResult<BenchmarkAndStressRecord> {
+        let (record, samples) = self
+            .stress_engine
+            .run_stress_or_benchmark(self.telemetry_hal.as_ref(), config)
+            .await?;
+        if let Some(sid) = session_id {
+            self.store.save_benchmark_or_stress(sid, &record)?;
+            self.store.save_temperature_samples(sid, &samples)?;
+        }
+        Ok(record)
+    }
+
+    pub fn list_benchmarks_and_stress(
+        &self,
+        session_id: &str,
+    ) -> AppResult<Vec<BenchmarkAndStressRecord>> {
+        Ok(self.store.list_benchmark_and_stress(session_id)?)
+    }
+
+    pub async fn inspect_firmware_and_security(&self) -> AppResult<FirmwareSecurityReport> {
+        let inv = self.get_latest_inventory().await;
+        Ok(self.audit_hal.inspect_firmware_and_security(inv.as_ref()).await?)
+    }
+
+    pub async fn inspect_windows_os_and_logs(&self) -> AppResult<OsHealthReport> {
+        let inv = self.get_latest_inventory().await;
+        Ok(self.audit_hal.inspect_windows_os_and_logs(inv.as_ref()).await?)
+    }
+
+    pub async fn inspect_additional_hardware(&self) -> AppResult<Vec<AdditionalHardwareItem>> {
+        let inv = self.get_latest_inventory().await;
+        Ok(self.audit_hal.inspect_additional_hardware(inv.as_ref()).await?)
+    }
+
+    pub fn get_physical_inspection_items(
+        &self,
+        session_id: Option<&str>,
+    ) -> AppResult<Vec<PhysicalInspectionEntry>> {
+        let saved = match session_id {
+            Some(sid) => self.store.list_physical_inspections(sid)?,
+            None => Vec::new(),
+        };
+        let mut out = Vec::new();
+        for (key, label) in default_physical_inspection_catalog() {
+            if let Some(existing) = saved.iter().find(|s| s.item_key == key) {
+                out.push(existing.clone());
+            } else {
+                out.push(PhysicalInspectionEntry {
+                    item_key: key.to_string(),
+                    label: label.to_string(),
+                    severity: PhysicalConditionSeverity::None,
+                    notes: String::new(),
+                    evidence_ids: Vec::new(),
+                    updated_at: chrono::Utc::now(),
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn save_physical_inspection_item(
+        &self,
+        session_id: &str,
+        entry: PhysicalInspectionEntry,
+    ) -> AppResult<Vec<PhysicalInspectionEntry>> {
+        self.store.upsert_physical_inspection(session_id, &entry)?;
+        self.get_physical_inspection_items(Some(session_id))
+    }
+
+    /// Copies a user-selected photo into the local session evidence vault with SHA-256 hash.
+    pub fn attach_photo_evidence_from_base64(
+        &self,
+        session_id: &str,
+        item_key: &str,
+        filename: &str,
+        bytes: &[u8],
+    ) -> AppResult<EvidenceItem> {
+        if bytes.is_empty() {
+            return Err(AppError::Validation("Empty photo attachment".to_string()));
+        }
+        let vault_dir = self.data_dir.join("evidence").join(session_id);
+        std::fs::create_dir_all(&vault_dir)?;
+        let safe_name = filename
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-' { c } else { '_' })
+            .collect::<String>();
+        let ev_id = uuid::Uuid::new_v4().to_string();
+        let dest = vault_dir.join(format!("{}_{}", &ev_id[..8], safe_name));
+        std::fs::write(&dest, bytes)?;
+
+        let mut hasher = Sha256::new();
+        hasher.update(bytes);
+        let sha256: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+
+        let item = EvidenceItem {
+            id: ev_id,
+            session_id: session_id.to_string(),
+            related_result_id: Some(item_key.to_string()),
+            kind: "PhysicalPhoto".to_string(),
+            file_path: dest.display().to_string(),
+            sha256,
+            user_consented: true,
+            created_at: chrono::Utc::now(),
+        };
+        self.store.save_evidence_item(&item)?;
+        Ok(item)
+    }
+
+    pub fn list_session_evidence(&self, session_id: &str) -> AppResult<Vec<EvidenceItem>> {
+        Ok(self.store.list_evidence_items(session_id)?)
+    }
+
+    pub fn add_repair_documentation_note(
+        &self,
+        session_id: &str,
+        note: &str,
+    ) -> AppResult<Vec<String>> {
+        let trimmed = note.trim();
+        if trimmed.is_empty() {
+            return Err(AppError::Validation("Note cannot be empty".to_string()));
+        }
+        self.store.add_user_note(session_id, "repair_doc", trimmed)?;
+        Ok(self.store.list_user_notes(session_id, "repair_doc")?)
+    }
+
+    pub fn list_repair_documentation_notes(&self, session_id: &str) -> AppResult<Vec<String>> {
+        Ok(self.store.list_user_notes(session_id, "repair_doc")?)
+    }
+
+    pub async fn assess_refurbishment_history(
+        &self,
+        session_id: Option<&str>,
+    ) -> AppResult<Vec<RefurbishmentFinding>> {
+        let inv = self.get_latest_inventory().await;
+        let (mismatches, diags, physical, notes) = match session_id {
+            Some(sid) => {
+                let detail = self.store.get_session_detail(sid)?;
+                (
+                    detail.mismatches,
+                    self.store.list_diagnostic_results(sid)?,
+                    self.store.list_physical_inspections(sid)?,
+                    self.store.list_user_notes(sid, "repair_doc")?,
+                )
+            }
+            None => (Vec::new(), Vec::new(), Vec::new(), Vec::new()),
+        };
+        let os_health = self
+            .audit_hal
+            .inspect_windows_os_and_logs(inv.as_ref())
+            .await
+            .ok();
+        Ok(refurbishment::assess_refurbishment_history(
+            refurbishment::RefurbishmentInput {
+                inventory: inv.as_ref(),
+                mismatches: &mismatches,
+                diagnostics: &diags,
+                physical_items: &physical,
+                os_health: os_health.as_ref(),
+                repair_documentation_notes: &notes,
+            },
+        ))
     }
 
     /// Starts a new inspection session, runs discovery if not yet cached, compares
@@ -768,11 +960,72 @@ mod tests {
         }
     }
 
+    #[async_trait]
+    impl SystemAuditHal for MockTestHal {
+        async fn inspect_firmware_and_security(
+            &self,
+            _inventory: Option<&SystemInventory>,
+        ) -> Result<FirmwareSecurityReport, HalError> {
+            Ok(FirmwareSecurityReport {
+                firmware_mode: "Uefi".into(),
+                bios_vendor: Some("LENOVO".into()),
+                bios_version: Some("1.0".into()),
+                secure_boot_enabled: Some(true),
+                tpm_present: Some(true),
+                tpm_enabled: Some(true),
+                tpm_spec_version: Some("2.0".into()),
+                virtualization_firmware_enabled: Some(true),
+                driver_signature_enforced: Some(true),
+                bitlocker_status: None,
+                defender_realtime_enabled: Some(true),
+                firewall_profiles_enabled: vec!["Public".into()],
+                windows_activation: Some("Licensed".into()),
+                pnp_error_count: 0,
+                read_only_verified: true,
+                notes: vec![],
+            })
+        }
+        async fn inspect_windows_os_and_logs(
+            &self,
+            _inventory: Option<&SystemInventory>,
+        ) -> Result<OsHealthReport, HalError> {
+            Ok(OsHealthReport {
+                os_name: "Windows 11".into(),
+                os_version: "11".into(),
+                os_build: Some("26100".into()),
+                activation_status: Some("Licensed".into()),
+                missing_or_problem_drivers: vec![],
+                unknown_devices_count: 0,
+                installed_hotfixes_count: Some(5),
+                latest_hotfix_date: None,
+                pending_reboot_for_update: Some(false),
+                critical_events_30d: 0,
+                unexpected_shutdowns_41_30d: 0,
+                bsod_events_1001_30d: 0,
+                minidump_files_count: 0,
+                whea_hardware_errors_30d: 0,
+                disk_fs_errors_30d: 0,
+                system_drive_free_gb: Some(120.0),
+                system_drive_total_gb: Some(500.0),
+                startup_entries_count: 2,
+                software_vs_hardware_summary: "Healthy".into(),
+                notes: vec![],
+            })
+        }
+        async fn inspect_additional_hardware(
+            &self,
+            _inventory: Option<&SystemInventory>,
+        ) -> Result<Vec<AdditionalHardwareItem>, HalError> {
+            Ok(vec![])
+        }
+    }
+
     #[tokio::test]
     async fn facade_persists_session_and_diagnostics() -> AppResult<()> {
         let store = SqliteStore::open_in_memory()?;
         let mock = Arc::new(MockTestHal);
         let facade = AppFacade::initialize(
+            mock.clone(),
             mock.clone(),
             mock.clone(),
             mock,
