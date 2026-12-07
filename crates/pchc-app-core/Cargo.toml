@@ -1,0 +1,25 @@
+[package]
+name = "pchc-app-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+chrono.workspace = true
+pchc-core = { path = "../pchc-core" }
+pchc-hal = { path = "../pchc-hal" }
+pchc-storage = { path = "../pchc-storage" }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-appender.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true

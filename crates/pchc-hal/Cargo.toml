@@ -1,0 +1,13 @@
+[package]
+name = "pchc-hal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+pchc-core = { path = "../pchc-core" }
+thiserror.workspace = true

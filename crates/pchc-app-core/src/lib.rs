@@ -1,0 +1,416 @@
+//! UI-agnostic Application Core: Session Management, Workflow Engine,
+//! Logging Initialization, and Facade Commands.
+
+pub mod logging;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use pchc_core::{
+    AdvertisedSpec, AppIdentity, CreateSessionRequest, ExportedSessionBundle, InspectionSession,
+    SessionDetail, SessionStatus, SpecMismatch, SystemInventory, WorkflowStepDefinition,
+    canonical_workflow_steps, compare_advertised_spec,
+};
+use pchc_hal::{HalError, HardwareDiscoveryHal};
+use pchc_storage::{SqliteStore, StorageError};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use thiserror::Error;
+use tokio::sync::RwLock;
+
+#[derive(Debug, Error)]
+pub enum AppError {
+    #[error("storage error: {0}")]
+    Storage(#[from] StorageError),
+
+    #[error("hardware discovery error: {0}")]
+    Hal(#[from] HalError),
+
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+
+    #[error("json error: {0}")]
+    Json(#[from] serde_json::Error),
+
+    #[error("validation error: {0}")]
+    Validation(String),
+}
+
+pub type AppResult<T> = Result<T, AppError>;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AppRuntimeInfo {
+    pub identity: AppIdentity,
+    pub backend_name: String,
+    pub is_bootable_env: bool,
+    pub data_dir: String,
+    pub logs_dir: String,
+    pub db_path: String,
+    pub recovered_interrupted_sessions: usize,
+}
+
+pub struct AppFacade {
+    identity: RwLock<AppIdentity>,
+    hal: Arc<dyn HardwareDiscoveryHal>,
+    store: SqliteStore,
+    data_dir: PathBuf,
+    logs_dir: PathBuf,
+    recovered_count: usize,
+    latest_inventory: RwLock<Option<SystemInventory>>,
+    active_session_id: RwLock<Option<String>>,
+}
+
+impl AppFacade {
+    pub fn initialize(
+        hal: Arc<dyn HardwareDiscoveryHal>,
+        store: SqliteStore,
+        data_dir: PathBuf,
+        logs_dir: PathBuf,
+    ) -> AppResult<Self> {
+        let recovered_count = store.mark_stale_in_progress_as_interrupted()?;
+        tracing::info!(
+            backend = hal.backend_name(),
+            recovered_interrupted_sessions = recovered_count,
+            "AppFacade initialized"
+        );
+        Ok(Self {
+            identity: RwLock::new(AppIdentity::default()),
+            hal,
+            store,
+            data_dir,
+            logs_dir,
+            recovered_count,
+            latest_inventory: RwLock::new(None),
+            active_session_id: RwLock::new(None),
+        })
+    }
+
+    pub async fn runtime_info(&self) -> AppRuntimeInfo {
+        let identity = self.identity.read().await.clone();
+        AppRuntimeInfo {
+            identity,
+            backend_name: self.hal.backend_name().to_string(),
+            is_bootable_env: self.hal.is_bootable_environment(),
+            data_dir: self.data_dir.display().to_string(),
+            logs_dir: self.logs_dir.display().to_string(),
+            db_path: self
+                .store
+                .db_path()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| ":memory:".to_string()),
+            recovered_interrupted_sessions: self.recovered_count,
+        }
+    }
+
+    /// Updates provisional branding name at runtime (Section 1: renameable product name).
+    pub async fn update_product_name(&self, new_name: String) -> AppResult<AppIdentity> {
+        let trimmed = new_name.trim().to_string();
+        if trimmed.is_empty() {
+            return Err(AppError::Validation("Product name cannot be empty".to_string()));
+        }
+        let mut guard = self.identity.write().await;
+        guard.product_name = trimmed;
+        guard.is_provisional_name = false;
+        Ok(guard.clone())
+    }
+
+    pub fn workflow_steps(&self) -> Vec<WorkflowStepDefinition> {
+        canonical_workflow_steps()
+    }
+
+    /// Runs a live hardware discovery scan using the injected HAL without blocking UI.
+    pub async fn run_hardware_discovery(&self) -> AppResult<SystemInventory> {
+        tracing::info!("Starting full hardware discovery scan");
+        let inv = self.hal.discover_system().await?;
+        let mut guard = self.latest_inventory.write().await;
+        *guard = Some(inv.clone());
+        tracing::info!(
+            gpus = inv.gpus.len(),
+            storage = inv.storage.len(),
+            displays = inv.displays.len(),
+            pnp_devices = inv.drivers.total_pnp_devices,
+            pnp_problems = inv.drivers.problem_devices.len(),
+            "Hardware discovery scan completed"
+        );
+        Ok(inv)
+    }
+
+    pub async fn get_latest_inventory(&self) -> Option<SystemInventory> {
+        self.latest_inventory.read().await.clone()
+    }
+
+    /// Starts a new inspection session, runs discovery if not yet cached, compares
+    /// optional advertised specs, and persists the snapshot inside a SQLite transaction.
+    pub async fn start_new_session(&self, req: CreateSessionRequest) -> AppResult<SessionDetail> {
+        let inv = match self.get_latest_inventory().await {
+            Some(existing) => existing,
+            None => self.run_hardware_discovery().await?,
+        };
+
+        let identity = self.identity.read().await.clone();
+        let fp = compute_device_fingerprint(&inv);
+        let session = self
+            .store
+            .create_session(&req, &identity.version, &fp)?;
+
+        let mismatches: Vec<SpecMismatch> = req
+            .advertised_spec
+            .as_ref()
+            .map(|adv| compare_advertised_spec(adv, &inv))
+            .unwrap_or_default();
+
+        self.store.save_hardware_inventory(
+            &session.id,
+            &inv,
+            req.advertised_spec.as_ref(),
+            &mismatches,
+        )?;
+
+        *self.active_session_id.write().await = Some(session.id.clone());
+        tracing::info!(session_id = %session.id, mismatches = mismatches.len(), "Created inspection session");
+        Ok(self.store.get_session_detail(&session.id)?)
+    }
+
+    pub fn list_sessions(&self) -> AppResult<Vec<InspectionSession>> {
+        Ok(self.store.list_sessions()?)
+    }
+
+    pub async fn open_session(&self, session_id: &str) -> AppResult<SessionDetail> {
+        let detail = self.store.get_session_detail(session_id)?;
+        *self.active_session_id.write().await = Some(session_id.to_string());
+        if let Some(inv) = &detail.inventory {
+            *self.latest_inventory.write().await = Some(inv.clone());
+        }
+        Ok(detail)
+    }
+
+    pub async fn active_session(&self) -> AppResult<Option<SessionDetail>> {
+        let id = self.active_session_id.read().await.clone();
+        match id {
+            Some(sid) => Ok(Some(self.store.get_session_detail(&sid)?)),
+            None => Ok(None),
+        }
+    }
+
+    pub fn update_session_progress(
+        &self,
+        session_id: &str,
+        current_step: u8,
+        status: SessionStatus,
+        summary_notes: Option<&str>,
+    ) -> AppResult<SessionDetail> {
+        self.store
+            .update_session_progress(session_id, current_step, status, summary_notes)?;
+        Ok(self.store.get_session_detail(session_id)?)
+    }
+
+    pub fn compare_session_against_advertised(
+        &self,
+        session_id: &str,
+        advertised: &AdvertisedSpec,
+    ) -> AppResult<SessionDetail> {
+        let detail = self.store.get_session_detail(session_id)?;
+        let inv = detail.inventory.ok_or_else(|| {
+            AppError::Validation("Session has no hardware inventory snapshot yet".to_string())
+        })?;
+        let mismatches = compare_advertised_spec(advertised, &inv);
+        self.store
+            .save_hardware_inventory(session_id, &inv, Some(advertised), &mismatches)?;
+        Ok(self.store.get_session_detail(session_id)?)
+    }
+
+    pub fn export_session_to_file(&self, session_id: &str, dest_path: &Path) -> AppResult<String> {
+        let bundle = self.store.export_session_bundle(session_id)?;
+        if let Some(parent) = dest_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let json = serde_json::to_string_pretty(&bundle)?;
+        std::fs::write(dest_path, json)?;
+        Ok(dest_path.display().to_string())
+    }
+
+    pub fn import_session_from_file(&self, src_path: &Path) -> AppResult<SessionDetail> {
+        let raw = std::fs::read_to_string(src_path)?;
+        let bundle: ExportedSessionBundle = serde_json::from_str(&raw)?;
+        let new_id = self.store.import_session_bundle(&bundle)?;
+        Ok(self.store.get_session_detail(&new_id)?)
+    }
+
+    pub fn backup_database(&self, dest_path: &Path) -> AppResult<String> {
+        self.store.backup_to(dest_path)?;
+        Ok(dest_path.display().to_string())
+    }
+}
+
+fn compute_device_fingerprint(inv: &SystemInventory) -> String {
+    let mut hasher = Sha256::new();
+    for val in [
+        inv.system.manufacturer.as_deref().unwrap_or(""),
+        inv.system.model.as_deref().unwrap_or(""),
+        inv.system.serial_number.as_deref().unwrap_or(""),
+        inv.system.uuid.as_deref().unwrap_or(""),
+        inv.motherboard.serial_number.as_deref().unwrap_or(""),
+        inv.cpu.brand.as_deref().unwrap_or(""),
+    ] {
+        hasher.update(val.as_bytes());
+        hasher.update(b"|");
+    }
+    let digest = hasher.finalize();
+    digest.iter().take(8).map(|b| format!("{b:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use async_trait::async_trait;
+    use chrono::Utc;
+    use pchc_core::{
+        BatterySummary, BiosInfo, CpuSummary, DataSource, DriverHealthSummary, FirmwareMode,
+        InspectionProfile, MemorySummary, MotherboardInfo, PlatformEnvironment,
+        SecurityFirmwareSummary, SystemIdentity,
+    };
+
+    /// Test-only mock HAL strictly isolated inside #[cfg(test)].
+    struct MockTestHal;
+
+    #[async_trait]
+    impl HardwareDiscoveryHal for MockTestHal {
+        fn backend_name(&self) -> &'static str {
+            "MockTestHal"
+        }
+        fn is_bootable_environment(&self) -> bool {
+            false
+        }
+        async fn discover_system(&self) -> Result<SystemInventory, HalError> {
+            Ok(SystemInventory {
+                captured_at: Utc::now(),
+                platform: PlatformEnvironment {
+                    os_name: "Windows".into(),
+                    os_version: "11".into(),
+                    os_build: Some("26100".into()),
+                    architecture: "x86_64".into(),
+                    hostname: Some("MOCK-LAB".into()),
+                    is_elevated: false,
+                    os_activation_status: Some("Licensed".into()),
+                },
+                system: SystemIdentity {
+                    manufacturer: Some("Lenovo".into()),
+                    model: Some("ThinkPad X1 Carbon Gen 11".into()),
+                    serial_number: Some("PF99999".into()),
+                    sku: None,
+                    uuid: None,
+                    chassis_type: Some("Notebook".into()),
+                    sources: vec![DataSource::Smbios],
+                },
+                motherboard: MotherboardInfo {
+                    manufacturer: Some("Lenovo".into()),
+                    product: Some("21HM".into()),
+                    version: None,
+                    serial_number: None,
+                },
+                bios: BiosInfo {
+                    vendor: Some("LENOVO".into()),
+                    version: Some("N3XET50W".into()),
+                    release_date: None,
+                    firmware_mode: FirmwareMode::Uefi,
+                },
+                cpu: CpuSummary {
+                    vendor: Some("GenuineIntel".into()),
+                    brand: Some("13th Gen Intel Core i7-1365U".into()),
+                    family: None,
+                    model: None,
+                    stepping: None,
+                    physical_cores: Some(10),
+                    logical_threads: Some(12),
+                    base_clock_mhz: Some(1800),
+                    max_clock_mhz: None,
+                    l1_cache_kb: None,
+                    l2_cache_kb: None,
+                    l3_cache_kb: None,
+                    virtualization_supported: Some(true),
+                    virtualization_enabled_in_firmware: Some(true),
+                    isa_features: vec![],
+                },
+                gpus: vec![],
+                memory: MemorySummary {
+                    total_physical_mb: Some(16384),
+                    smbios_max_capacity_mb: None,
+                    total_slots: Some(2),
+                    populated_slots: 2,
+                    channel_mode_hint: None,
+                    ecc_supported: Some(false),
+                    modules: vec![],
+                },
+                storage: vec![],
+                displays: vec![],
+                battery: BatterySummary {
+                    present: false,
+                    count: 0,
+                    ac_online: Some(true),
+                    charge_percent: None,
+                    charging_state: None,
+                    name: None,
+                    manufacturer: None,
+                    chemistry: None,
+                    serial_number: None,
+                    design_capacity_mwh: None,
+                    full_charge_capacity_mwh: None,
+                    cycle_count: None,
+                    health_percent: None,
+                },
+                network_adapters: vec![],
+                usb_controllers: vec![],
+                audio_devices: vec![],
+                webcams: vec![],
+                sensors_and_extras: vec![],
+                drivers: DriverHealthSummary {
+                    total_pnp_devices: 10,
+                    problem_devices: vec![],
+                    unknown_devices_count: 0,
+                },
+                security_firmware: SecurityFirmwareSummary {
+                    tpm_present: Some(true),
+                    tpm_enabled: Some(true),
+                    tpm_spec_version: Some("2.0".into()),
+                    secure_boot_enabled: Some(true),
+                    bitlocker_status: None,
+                    defender_enabled: Some(true),
+                    notes: vec![],
+                },
+                discovery_warnings: vec![],
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn facade_creates_session_and_detects_mismatch() -> AppResult<()> {
+        let store = SqliteStore::open_in_memory()?;
+        let facade = AppFacade::initialize(
+            Arc::new(MockTestHal),
+            store,
+            PathBuf::from("."),
+            PathBuf::from("./logs"),
+        )?;
+
+        let detail = facade
+            .start_new_session(CreateSessionRequest {
+                profile: InspectionProfile::QuickCheck,
+                shop_name: Some("Lab".into()),
+                inspector_name: Some("Reza".into()),
+                customer_name: None,
+                advertised_spec: Some(AdvertisedSpec {
+                    expected_model: Some("ThinkPad X1".into()),
+                    expected_cpu: Some("i7-1365U".into()),
+                    expected_ram_gb: Some(32),
+                    expected_storage_gb: None,
+                    expected_gpu: None,
+                }),
+            })
+            .await?;
+
+        assert_eq!(detail.mismatches.len(), 1);
+        assert_eq!(detail.mismatches[0].field, "Memory (RAM)");
+        assert_eq!(facade.list_sessions()?.len(), 1);
+        Ok(())
+    }
+}

@@ -1,0 +1,9 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Strict offline capability set for PC Health & Refurb Inspector",
+  "windows": ["main"],
+  "permissions": [
+    "core:default"
+  ]
+}

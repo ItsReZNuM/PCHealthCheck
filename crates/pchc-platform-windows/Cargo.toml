@@ -1,0 +1,20 @@
+[package]
+name = "pchc-platform-windows"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+chrono.workspace = true
+pchc-core = { path = "../pchc-core" }
+pchc-hal = { path = "../pchc-hal" }
+raw-cpuid.workspace = true
+serde.workspace = true
+smbios-lib.workspace = true
+tokio.workspace = true
+windows.workspace = true
+wmi.workspace = true
