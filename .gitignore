@@ -1,0 +1,26 @@
+# Rust / Cargo
+/target/
+**/*.rs.bk
+*.pdb
+
+# Tauri generated schemas
+/apps/pchc-desktop/src-tauri/gen/
+
+# Frontend / Node
+/ui/node_modules/
+/ui/dist/
+npm-debug.log*
+
+# Local runtime databases, logs, exports, and backups
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.log
+*.pchc.json
+/pchc_data/
+/logs/
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
