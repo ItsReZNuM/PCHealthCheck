@@ -7,17 +7,21 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use pchc_core::{
-    AdvertisedSpec, AppIdentity, CreateSessionRequest, DiagnosticOutcome, ExportedSessionBundle,
-    InspectionSession, ModuleDescriptor, SessionDetail, SessionStatus, SpecMismatch,
-    SystemInventory, TemperatureSample, WorkflowStepDefinition, canonical_workflow_steps,
+    AdvertisedSpec, AppIdentity, AudioMicSampleResult, AudioTestMode, ConfidenceLevel,
+    CreateSessionRequest, DiagnosticOutcome, ExportedSessionBundle, InspectionCategory,
+    InspectionSession, ModuleDescriptor, PeripheralGuide, PortKind, SessionDetail, SessionStatus,
+    Severity, SpecMismatch, SystemInventory, TemperatureSample, TestStatus,
+    WorkflowStepDefinition, build_peripheral_guide, canonical_workflow_steps,
     compare_advertised_spec,
 };
 use pchc_diagnostics::{
     DiagError, battery, cpu, gpu, phase3_module_descriptors, ram, storage, thermal,
 };
 use pchc_hal::{
-    BatteryLiveSnapshot, CpuTelemetrySnapshot, GpuTelemetrySnapshot, HalError,
-    HardwareDiscoveryHal, PlatformTelemetryHal,
+    BatteryLiveSnapshot, CameraDeviceDescriptor, CpuTelemetrySnapshot, DetailedDisplayInfo,
+    GpuTelemetrySnapshot, HalError, HardwareDiscoveryHal, InputHardwareCapabilities,
+    InteractivePeripheralHal, LocalNetworkPingResult, MountedVolumeInfo,
+    NetworkEnvironmentSnapshot, PlatformTelemetryHal, UsbPortTopologyEntry,
 };
 use pchc_storage::{SqliteStore, StorageError};
 use serde::Serialize;
@@ -71,6 +75,7 @@ pub struct AppFacade {
     identity: RwLock<AppIdentity>,
     hal: Arc<dyn HardwareDiscoveryHal>,
     telemetry_hal: Arc<dyn PlatformTelemetryHal>,
+    interactive_hal: Arc<dyn InteractivePeripheralHal>,
     store: SqliteStore,
     data_dir: PathBuf,
     logs_dir: PathBuf,
@@ -84,6 +89,7 @@ impl AppFacade {
     pub fn initialize(
         hal: Arc<dyn HardwareDiscoveryHal>,
         telemetry_hal: Arc<dyn PlatformTelemetryHal>,
+        interactive_hal: Arc<dyn InteractivePeripheralHal>,
         store: SqliteStore,
         data_dir: PathBuf,
         logs_dir: PathBuf,
@@ -98,6 +104,7 @@ impl AppFacade {
             identity: RwLock::new(AppIdentity::default()),
             hal,
             telemetry_hal,
+            interactive_hal,
             store,
             data_dir,
             logs_dir,
@@ -271,6 +278,107 @@ impl AppFacade {
         limit: usize,
     ) -> AppResult<Vec<TemperatureSample>> {
         Ok(self.store.list_temperature_samples(session_id, limit)?)
+    }
+
+    // --- Phase 4 Interactive & Peripheral Diagnostics ---
+
+    pub fn build_default_port_guides(&self) -> Vec<(PortKind, PeripheralGuide)> {
+        vec![
+            (PortKind::UsbA, build_peripheral_guide(PortKind::UsbA, "USB-A Port")),
+            (PortKind::UsbCData, build_peripheral_guide(PortKind::UsbCData, "USB-C Port (Data)")),
+            (PortKind::UsbCDpAltMode, build_peripheral_guide(PortKind::UsbCDpAltMode, "USB-C Port (DisplayPort Alt Mode)")),
+            (PortKind::UsbCPowerDelivery, build_peripheral_guide(PortKind::UsbCPowerDelivery, "USB-C Port (Power Delivery)")),
+            (PortKind::ThunderboltUsb4, build_peripheral_guide(PortKind::ThunderboltUsb4, "Thunderbolt / USB4 Port")),
+            (PortKind::Hdmi, build_peripheral_guide(PortKind::Hdmi, "HDMI Video Port")),
+            (PortKind::DisplayPort, build_peripheral_guide(PortKind::DisplayPort, "DisplayPort / MiniDP")),
+            (PortKind::Ethernet, build_peripheral_guide(PortKind::Ethernet, "Ethernet (RJ-45) Port")),
+            (PortKind::SdCard, build_peripheral_guide(PortKind::SdCard, "SD / microSD Card Reader")),
+            (PortKind::AudioJack35mm, build_peripheral_guide(PortKind::AudioJack35mm, "3.5mm Audio / Headset Jack")),
+            (PortKind::OpticalDrive, build_peripheral_guide(PortKind::OpticalDrive, "Optical Drive (CD/DVD)")),
+            (PortKind::DockingConnector, build_peripheral_guide(PortKind::DockingConnector, "Docking Connector")),
+        ]
+    }
+
+    pub async fn inspect_displays_detailed(&self) -> AppResult<Vec<DetailedDisplayInfo>> {
+        Ok(self.interactive_hal.inspect_displays_detailed().await?)
+    }
+
+    pub async fn inspect_input_capabilities(&self) -> AppResult<InputHardwareCapabilities> {
+        Ok(self.interactive_hal.inspect_input_capabilities().await?)
+    }
+
+    pub async fn enumerate_cameras(&self) -> AppResult<Vec<CameraDeviceDescriptor>> {
+        Ok(self.interactive_hal.enumerate_cameras().await?)
+    }
+
+    pub async fn play_audio_test_signal(&self, mode: AudioTestMode) -> AppResult<String> {
+        Ok(self.interactive_hal.play_audio_test_signal(mode).await?)
+    }
+
+    pub async fn record_and_analyze_mic(&self, duration_ms: u64) -> AppResult<AudioMicSampleResult> {
+        Ok(self.interactive_hal.record_and_analyze_mic(duration_ms).await?)
+    }
+
+    pub async fn replay_last_mic_sample(&self) -> AppResult<()> {
+        Ok(self.interactive_hal.replay_last_mic_sample().await?)
+    }
+
+    pub async fn list_mounted_volumes(&self) -> AppResult<Vec<MountedVolumeInfo>> {
+        Ok(self.interactive_hal.list_mounted_volumes().await?)
+    }
+
+    pub async fn verify_removable_volume(&self, root_path: &str) -> AppResult<String> {
+        Ok(self.interactive_hal.verify_removable_volume(root_path).await?)
+    }
+
+    pub async fn list_usb_ports(&self) -> AppResult<Vec<UsbPortTopologyEntry>> {
+        Ok(self.interactive_hal.list_usb_ports().await?)
+    }
+
+    pub async fn inspect_network_and_bluetooth(&self) -> AppResult<NetworkEnvironmentSnapshot> {
+        Ok(self.interactive_hal.inspect_network_and_bluetooth().await?)
+    }
+
+    pub async fn ping_local_gateway(&self, target_ip: &str) -> AppResult<LocalNetworkPingResult> {
+        Ok(self.interactive_hal.ping_local_gateway(target_ip).await?)
+    }
+
+    pub async fn probe_internet_reachability(&self) -> AppResult<LocalNetworkPingResult> {
+        Ok(self.interactive_hal.probe_internet_reachability().await?)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_interactive_outcome(
+        &self,
+        session_id: Option<&str>,
+        module_id: &str,
+        category: InspectionCategory,
+        target_key: &str,
+        status: TestStatus,
+        severity: Severity,
+        confidence: ConfidenceLevel,
+        summary: String,
+        details: serde_json::Value,
+        limitations: Vec<String>,
+    ) -> AppResult<DiagnosticOutcome> {
+        let outcome = DiagnosticOutcome {
+            id: uuid::Uuid::new_v4().to_string(),
+            module_id: module_id.to_string(),
+            category,
+            target_key: target_key.to_string(),
+            status,
+            severity,
+            confidence,
+            summary,
+            details,
+            limitations,
+            executed_at: chrono::Utc::now(),
+            duration_ms: 0,
+        };
+        if let Some(sid) = session_id {
+            self.store.save_diagnostic_result(sid, &outcome)?;
+        }
+        Ok(outcome)
     }
 
     /// Starts a new inspection session, runs discovery if not yet cached, compares
@@ -589,11 +697,83 @@ mod tests {
         }
     }
 
+    #[async_trait]
+    impl InteractivePeripheralHal for MockTestHal {
+        async fn inspect_displays_detailed(&self) -> Result<Vec<DetailedDisplayInfo>, HalError> {
+            Ok(vec![])
+        }
+        async fn inspect_input_capabilities(&self) -> Result<InputHardwareCapabilities, HalError> {
+            Ok(InputHardwareCapabilities {
+                keyboard_count: 1,
+                mouse_count: 1,
+                precision_touchpad_detected: true,
+                hid_touchpad_names: vec!["Mock PTP".into()],
+            })
+        }
+        async fn enumerate_cameras(&self) -> Result<Vec<CameraDeviceDescriptor>, HalError> {
+            Ok(vec![])
+        }
+        async fn play_audio_test_signal(&self, _mode: AudioTestMode) -> Result<String, HalError> {
+            Ok("Mock tone played".into())
+        }
+        async fn record_and_analyze_mic(&self, duration_ms: u64) -> Result<AudioMicSampleResult, HalError> {
+            Ok(AudioMicSampleResult {
+                duration_ms,
+                sample_rate_hz: 48000,
+                channels: 1,
+                rms_level: 0.1,
+                peak_level: 0.3,
+                clipping_detected: false,
+                playback_ready: true,
+            })
+        }
+        async fn replay_last_mic_sample(&self) -> Result<(), HalError> {
+            Ok(())
+        }
+        async fn list_mounted_volumes(&self) -> Result<Vec<MountedVolumeInfo>, HalError> {
+            Ok(vec![])
+        }
+        async fn verify_removable_volume(&self, root_path: &str) -> Result<String, HalError> {
+            Ok(format!("Verified {root_path}"))
+        }
+        async fn list_usb_ports(&self) -> Result<Vec<UsbPortTopologyEntry>, HalError> {
+            Ok(vec![])
+        }
+        async fn inspect_network_and_bluetooth(&self) -> Result<NetworkEnvironmentSnapshot, HalError> {
+            Ok(NetworkEnvironmentSnapshot {
+                wifi: vec![],
+                ethernet: vec![],
+                bluetooth: pchc_hal::BluetoothRadioReport {
+                    radio_present: false,
+                    radio_name: None,
+                    radio_address: None,
+                    connectable: None,
+                    discoverable: None,
+                    devices: vec![],
+                    note: None,
+                },
+            })
+        }
+        async fn ping_local_gateway(&self, target_ip: &str) -> Result<LocalNetworkPingResult, HalError> {
+            Ok(LocalNetworkPingResult {
+                target_ip: target_ip.into(),
+                packets_sent: 4,
+                packets_received: 4,
+                packet_loss_pct: 0.0,
+                avg_rtt_ms: Some(1.0),
+            })
+        }
+        async fn probe_internet_reachability(&self) -> Result<LocalNetworkPingResult, HalError> {
+            self.ping_local_gateway("1.1.1.1").await
+        }
+    }
+
     #[tokio::test]
     async fn facade_persists_session_and_diagnostics() -> AppResult<()> {
         let store = SqliteStore::open_in_memory()?;
         let mock = Arc::new(MockTestHal);
         let facade = AppFacade::initialize(
+            mock.clone(),
             mock.clone(),
             mock,
             store,

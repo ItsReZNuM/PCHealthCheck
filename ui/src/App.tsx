@@ -236,11 +236,18 @@ export const App: React.FC = () => {
             modules={phase3Modules}
             results={diagnostics}
             telemetry={telemetry}
-            phase4Steps={steps.filter((s) => s.implemented_phase === 4)}
             onRefreshTelemetry={handleRefreshTelemetry}
             onRunModule={handleRunModule}
             onRunAll={handleRunAllPhase3}
             onCancel={handleCancelDiagnostic}
+            onOutcomeRecorded={(outcome) =>
+              setDiagnostics((prev) => [
+                outcome,
+                ...prev.filter(
+                  (p) => !(p.module_id === outcome.module_id && p.target_key === outcome.target_key)
+                ),
+              ])
+            }
             runningModuleId={runningModuleId}
           />
         );

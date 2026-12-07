@@ -4,7 +4,7 @@
 //! A future Bootable Edition will implement these traits in `pchc-platform-linux`.
 
 use async_trait::async_trait;
-use pchc_core::{StorageSmartSnapshot, SystemInventory};
+use pchc_core::{AudioMicSampleResult, AudioTestMode, StorageSmartSnapshot, SystemInventory};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -85,6 +85,132 @@ pub struct BatteryLiveSnapshot {
     pub temperature_celsius: Option<f32>,
     pub estimated_runtime_mins: Option<u32>,
     pub notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DetailedDisplayInfo {
+    pub name: String,
+    pub adapter_name: Option<String>,
+    pub connection_tech: String,
+    pub width_px: Option<u32>,
+    pub height_px: Option<u32>,
+    pub refresh_rate_hz: Option<u32>,
+    pub bits_per_color: Option<u32>,
+    pub hdr_supported: Option<bool>,
+    pub hdr_enabled: Option<bool>,
+    pub brightness_percent: Option<u32>,
+    pub is_primary: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InputHardwareCapabilities {
+    pub keyboard_count: u32,
+    pub mouse_count: u32,
+    pub precision_touchpad_detected: bool,
+    pub hid_touchpad_names: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CameraDeviceDescriptor {
+    pub index: usize,
+    pub friendly_name: String,
+    pub symbolic_link: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MountedVolumeInfo {
+    pub root_path: String,
+    pub label: Option<String>,
+    pub drive_type: String, // "Removable" | "Fixed" | "CDRom" | "Network"
+    pub file_system: Option<String>,
+    pub total_bytes: Option<u64>,
+    pub free_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UsbPortTopologyEntry {
+    pub hub_or_controller: String,
+    pub port_index: u32,
+    pub connection_status: String,
+    pub speed_label: String, // "Low" | "Full" | "High (USB 2.0)" | "SuperSpeed (USB 3.x)" | "Disconnected"
+    pub is_type_c_hint: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WifiInterfaceDetail {
+    pub interface_name: String,
+    pub state: String,
+    pub connected_ssid: Option<String>,
+    pub phy_standard: Option<String>,
+    pub signal_percent: Option<u32>,
+    pub rx_rate_mbps: Option<u32>,
+    pub tx_rate_mbps: Option<u32>,
+    pub visible_networks_count: Option<usize>,
+    pub permission_note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EthernetInterfaceDetail {
+    pub name: String,
+    pub description: Option<String>,
+    pub is_up: bool,
+    pub link_speed_mbps: Option<u64>,
+    pub ipv4_addresses: Vec<String>,
+    pub gateway_ips: Vec<String>,
+    pub dns_servers: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalNetworkPingResult {
+    pub target_ip: String,
+    pub packets_sent: u32,
+    pub packets_received: u32,
+    pub packet_loss_pct: f32,
+    pub avg_rtt_ms: Option<f32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BluetoothDeviceEntry {
+    pub name: String,
+    pub address: String,
+    pub connected: bool,
+    pub paired: bool,
+    pub class_of_device: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BluetoothRadioReport {
+    pub radio_present: bool,
+    pub radio_name: Option<String>,
+    pub radio_address: Option<String>,
+    pub connectable: Option<bool>,
+    pub discoverable: Option<bool>,
+    pub devices: Vec<BluetoothDeviceEntry>,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NetworkEnvironmentSnapshot {
+    pub wifi: Vec<WifiInterfaceDetail>,
+    pub ethernet: Vec<EthernetInterfaceDetail>,
+    pub bluetooth: BluetoothRadioReport,
+}
+
+/// Abstract Phase 4 interactive & peripheral hardware interfaces.
+#[async_trait]
+pub trait InteractivePeripheralHal: Send + Sync {
+    async fn inspect_displays_detailed(&self) -> Result<Vec<DetailedDisplayInfo>, HalError>;
+    async fn inspect_input_capabilities(&self) -> Result<InputHardwareCapabilities, HalError>;
+    async fn enumerate_cameras(&self) -> Result<Vec<CameraDeviceDescriptor>, HalError>;
+    async fn play_audio_test_signal(&self, mode: AudioTestMode) -> Result<String, HalError>;
+    async fn record_and_analyze_mic(&self, duration_ms: u64) -> Result<AudioMicSampleResult, HalError>;
+    async fn replay_last_mic_sample(&self) -> Result<(), HalError>;
+    async fn list_mounted_volumes(&self) -> Result<Vec<MountedVolumeInfo>, HalError>;
+    async fn verify_removable_volume(&self, root_path: &str) -> Result<String, HalError>;
+    async fn list_usb_ports(&self) -> Result<Vec<UsbPortTopologyEntry>, HalError>;
+    async fn inspect_network_and_bluetooth(&self) -> Result<NetworkEnvironmentSnapshot, HalError>;
+    async fn ping_local_gateway(&self, target_ip: &str) -> Result<LocalNetworkPingResult, HalError>;
+    async fn probe_internet_reachability(&self) -> Result<LocalNetworkPingResult, HalError>;
 }
 
 /// Abstract hardware discovery interface implemented per target OS.

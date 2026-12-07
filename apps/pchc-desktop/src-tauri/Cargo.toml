@@ -13,6 +13,7 @@ tauri-build.workspace = true
 [dependencies]
 pchc-app-core = { path = "../../../crates/pchc-app-core" }
 pchc-core = { path = "../../../crates/pchc-core" }
+pchc-hal = { path = "../../../crates/pchc-hal" }
 pchc-platform-windows = { path = "../../../crates/pchc-platform-windows" }
 pchc-storage = { path = "../../../crates/pchc-storage" }
 serde.workspace = true

@@ -338,3 +338,143 @@ export interface LiveTelemetrySnapshot {
     cycle_count: number | null;
   };
 }
+
+export type AudioTestMode =
+  | "LEFT_CHANNEL"
+  | "RIGHT_CHANNEL"
+  | "STEREO_BALANCE"
+  | "FREQUENCY_SWEEP"
+  | "PURE_TONE1_KHZ";
+
+export interface AudioMicSampleResult {
+  duration_ms: number;
+  sample_rate_hz: number;
+  channels: number;
+  rms_level: number;
+  peak_level: number;
+  clipping_detected: boolean;
+  playback_ready: boolean;
+}
+
+export type PortKind =
+  | "USB_A"
+  | "USB_C_DATA"
+  | "USB_C_DP_ALT_MODE"
+  | "USB_C_POWER_DELIVERY"
+  | "THUNDERBOLT_USB4"
+  | "HDMI"
+  | "DISPLAY_PORT"
+  | "MINI_DISPLAY_PORT"
+  | "ETHERNET"
+  | "SD_CARD"
+  | "MICRO_SD_CARD"
+  | "AUDIO_JACK35MM"
+  | "HEADPHONE_JACK"
+  | "MICROPHONE_JACK"
+  | "OPTICAL_DRIVE"
+  | "DOCKING_CONNECTOR";
+
+export interface PeripheralGuide {
+  target_name: string;
+  objective: string;
+  visual_asset_id: string;
+  required_device: string;
+  steps: string[];
+  connection_state:
+    | { state: "Idle" }
+    | { state: "WaitingForDevice" }
+    | { state: "Detected"; detail: string }
+    | { state: "TimedOut" };
+  status: TestStatus;
+  allow_skip: boolean;
+}
+
+export interface DetailedDisplayInfo {
+  name: string;
+  adapter_name: string | null;
+  connection_tech: string;
+  width_px: number | null;
+  height_px: number | null;
+  refresh_rate_hz: number | null;
+  bits_per_color: number | null;
+  hdr_supported: boolean | null;
+  hdr_enabled: boolean | null;
+  brightness_percent: number | null;
+  is_primary: boolean;
+}
+
+export interface InputHardwareCapabilities {
+  keyboard_count: number;
+  mouse_count: number;
+  precision_touchpad_detected: boolean;
+  hid_touchpad_names: string[];
+}
+
+export interface CameraDeviceDescriptor {
+  index: number;
+  friendly_name: string;
+  symbolic_link: string | null;
+}
+
+export interface MountedVolumeInfo {
+  root_path: string;
+  label: string | null;
+  drive_type: string;
+  file_system: string | null;
+  total_bytes: number | null;
+  free_bytes: number | null;
+}
+
+export interface UsbPortTopologyEntry {
+  hub_or_controller: string;
+  port_index: number;
+  connection_status: string;
+  speed_label: string;
+  is_type_c_hint: boolean | null;
+}
+
+export interface LocalNetworkPingResult {
+  target_ip: string;
+  packets_sent: number;
+  packets_received: number;
+  packet_loss_pct: number;
+  avg_rtt_ms: number | null;
+}
+
+export interface NetworkEnvironmentSnapshot {
+  wifi: Array<{
+    interface_name: string;
+    state: string;
+    connected_ssid: string | null;
+    phy_standard: string | null;
+    signal_percent: number | null;
+    rx_rate_mbps: number | null;
+    tx_rate_mbps: number | null;
+    visible_networks_count: number | null;
+    permission_note: string | null;
+  }>;
+  ethernet: Array<{
+    name: string;
+    description: string | null;
+    is_up: boolean;
+    link_speed_mbps: number | null;
+    ipv4_addresses: string[];
+    gateway_ips: string[];
+    dns_servers: string[];
+  }>;
+  bluetooth: {
+    radio_present: boolean;
+    radio_name: string | null;
+    radio_address: string | null;
+    connectable: boolean | null;
+    discoverable: boolean | null;
+    devices: Array<{
+      name: string;
+      address: string;
+      connected: boolean;
+      paired: boolean;
+      class_of_device: number;
+    }>;
+    note: string | null;
+  };
+}

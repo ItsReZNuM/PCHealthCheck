@@ -3,11 +3,14 @@
 //! All Win32, WMI, COM, DXGI, SetupAPI, WASAPI, and SMBIOS calls are isolated
 //! in this crate behind `pchc_hal::HardwareDiscoveryHal`.
 
+mod audio_dsp;
 mod audio_net;
 mod battery_ioctl;
 mod cpu;
+mod display_input_cam;
 mod dxgi_display;
 mod pnp_usb;
+mod ports_net_bt;
 mod smbios;
 mod storage_smart;
 mod sys_security;
@@ -17,12 +20,14 @@ mod wmi_probes;
 use async_trait::async_trait;
 use chrono::Utc;
 use pchc_core::{
-    BatterySummary, CpuSummary, DataSource, DriverHealthSummary, MemorySummary,
-    StorageSmartSnapshot, SystemInventory,
+    AudioMicSampleResult, AudioTestMode, BatterySummary, CpuSummary, DataSource,
+    DriverHealthSummary, MemorySummary, StorageSmartSnapshot, SystemInventory,
 };
 use pchc_hal::{
-    BatteryLiveSnapshot, BatteryReportHistoryEntry, CpuTelemetrySnapshot, GpuTelemetrySnapshot,
-    HalError, HardwareDiscoveryHal, PlatformTelemetryHal,
+    BatteryLiveSnapshot, BatteryReportHistoryEntry, CameraDeviceDescriptor, CpuTelemetrySnapshot,
+    DetailedDisplayInfo, GpuTelemetrySnapshot, HalError, HardwareDiscoveryHal,
+    InputHardwareCapabilities, InteractivePeripheralHal, LocalNetworkPingResult,
+    MountedVolumeInfo, NetworkEnvironmentSnapshot, PlatformTelemetryHal, UsbPortTopologyEntry,
 };
 
 #[derive(Debug, Default)]
@@ -94,6 +99,90 @@ impl PlatformTelemetryHal for WindowsDiscoveryHal {
             .await
             .map_err(|e| HalError::QueryFailed(format!("elevated probe task failed: {e}")))?
             .map_err(HalError::PermissionDenied)
+    }
+}
+
+#[async_trait]
+impl InteractivePeripheralHal for WindowsDiscoveryHal {
+    async fn inspect_displays_detailed(&self) -> Result<Vec<DetailedDisplayInfo>, HalError> {
+        tokio::task::spawn_blocking(display_input_cam::inspect_displays_detailed_blocking)
+            .await
+            .map_err(|e| HalError::QueryFailed(format!("display inspect task failed: {e}")))
+    }
+
+    async fn inspect_input_capabilities(&self) -> Result<InputHardwareCapabilities, HalError> {
+        tokio::task::spawn_blocking(display_input_cam::inspect_input_capabilities_blocking)
+            .await
+            .map_err(|e| HalError::QueryFailed(format!("input caps task failed: {e}")))
+    }
+
+    async fn enumerate_cameras(&self) -> Result<Vec<CameraDeviceDescriptor>, HalError> {
+        tokio::task::spawn_blocking(display_input_cam::enumerate_cameras_blocking)
+            .await
+            .map_err(|e| HalError::QueryFailed(format!("camera enum task failed: {e}")))
+    }
+
+    async fn play_audio_test_signal(&self, mode: AudioTestMode) -> Result<String, HalError> {
+        tokio::task::spawn_blocking(move || audio_dsp::play_audio_test_signal_blocking(mode))
+            .await
+            .map_err(|e| HalError::QueryFailed(format!("audio playback task failed: {e}")))?
+            .map_err(HalError::QueryFailed)
+    }
+
+    async fn record_and_analyze_mic(&self, duration_ms: u64) -> Result<AudioMicSampleResult, HalError> {
+        tokio::task::spawn_blocking(move || audio_dsp::record_and_analyze_mic_blocking(duration_ms))
+            .await
+            .map_err(|e| HalError::QueryFailed(format!("mic capture task failed: {e}")))?
+            .map_err(HalError::QueryFailed)
+    }
+
+    async fn replay_last_mic_sample(&self) -> Result<(), HalError> {
+        tokio::task::spawn_blocking(audio_dsp::replay_last_mic_sample_blocking)
+            .await
+            .map_err(|e| HalError::QueryFailed(format!("mic replay task failed: {e}")))?
+            .map_err(HalError::QueryFailed)
+    }
+
+    async fn list_mounted_volumes(&self) -> Result<Vec<MountedVolumeInfo>, HalError> {
+        tokio::task::spawn_blocking(ports_net_bt::list_mounted_volumes_blocking)
+            .await
+            .map_err(|e| HalError::QueryFailed(format!("volume list task failed: {e}")))
+    }
+
+    async fn verify_removable_volume(&self, root_path: &str) -> Result<String, HalError> {
+        let root = root_path.to_string();
+        tokio::task::spawn_blocking(move || ports_net_bt::probe_removable_volume_write_test(&root))
+            .await
+            .map_err(|e| HalError::QueryFailed(format!("volume write probe task failed: {e}")))?
+            .map_err(HalError::QueryFailed)
+    }
+
+    async fn list_usb_ports(&self) -> Result<Vec<UsbPortTopologyEntry>, HalError> {
+        tokio::task::spawn_blocking(ports_net_bt::list_usb_ports_blocking)
+            .await
+            .map_err(|e| HalError::QueryFailed(format!("usb port list task failed: {e}")))
+    }
+
+    async fn inspect_network_and_bluetooth(&self) -> Result<NetworkEnvironmentSnapshot, HalError> {
+        tokio::task::spawn_blocking(ports_net_bt::inspect_network_and_bluetooth_blocking)
+            .await
+            .map_err(|e| HalError::QueryFailed(format!("net/bt inspect task failed: {e}")))
+    }
+
+    async fn ping_local_gateway(&self, target_ip: &str) -> Result<LocalNetworkPingResult, HalError> {
+        let ip = target_ip.to_string();
+        tokio::task::spawn_blocking(move || ports_net_bt::ping_ipv4_blocking(&ip))
+            .await
+            .map_err(|e| HalError::QueryFailed(format!("icmp ping task failed: {e}")))?
+            .map_err(HalError::QueryFailed)
+    }
+
+    async fn probe_internet_reachability(&self) -> Result<LocalNetworkPingResult, HalError> {
+        // Explicit user-initiated reachability probe only (never automatic)
+        tokio::task::spawn_blocking(|| ports_net_bt::ping_ipv4_blocking("1.1.1.1"))
+            .await
+            .map_err(|e| HalError::QueryFailed(format!("internet probe task failed: {e}")))?
+            .map_err(HalError::QueryFailed)
     }
 }
 
@@ -257,6 +346,21 @@ mod tests {
         let smart = hal.read_storage_smart().await?;
         assert!(!smart.is_empty());
         let _bat = hal.read_battery_live().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn live_windows_phase4_interactive_probes_succeed() -> Result<(), HalError> {
+        let hal = WindowsDiscoveryHal::new();
+        let displays = hal.inspect_displays_detailed().await?;
+        assert!(!displays.is_empty());
+        let inputs = hal.inspect_input_capabilities().await?;
+        assert!(inputs.keyboard_count + inputs.mouse_count > 0);
+        let _cams = hal.enumerate_cameras().await?;
+        let vols = hal.list_mounted_volumes().await?;
+        assert!(!vols.is_empty());
+        let _usb = hal.list_usb_ports().await?;
+        let _net = hal.inspect_network_and_bluetooth().await?;
         Ok(())
     }
 }

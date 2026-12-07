@@ -3,9 +3,14 @@ use std::sync::Arc;
 
 use pchc_app_core::{AppFacade, AppRuntimeInfo, LiveTelemetrySnapshot, logging::init_logging};
 use pchc_core::{
-    AdvertisedSpec, AppIdentity, CreateSessionRequest, DiagnosticOutcome, InspectionSession,
-    ModuleDescriptor, SessionDetail, SessionStatus, SystemInventory, TemperatureSample,
-    WorkflowStepDefinition,
+    AdvertisedSpec, AppIdentity, AudioMicSampleResult, AudioTestMode, ConfidenceLevel,
+    CreateSessionRequest, DiagnosticOutcome, InspectionCategory, InspectionSession,
+    ModuleDescriptor, PeripheralGuide, PortKind, SessionDetail, SessionStatus, Severity,
+    SystemInventory, TemperatureSample, TestStatus, WorkflowStepDefinition,
+};
+use pchc_hal::{
+    CameraDeviceDescriptor, DetailedDisplayInfo, InputHardwareCapabilities,
+    LocalNetworkPingResult, MountedVolumeInfo, NetworkEnvironmentSnapshot, UsbPortTopologyEntry,
 };
 use pchc_platform_windows::WindowsDiscoveryHal;
 use pchc_storage::SqliteStore;
@@ -94,6 +99,177 @@ fn list_session_temperatures(
     state
         .facade
         .list_session_temperatures(&session_id, limit.unwrap_or(50))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_port_guides(state: State<'_, DesktopState>) -> Vec<(PortKind, PeripheralGuide)> {
+    state.facade.build_default_port_guides()
+}
+
+#[tauri::command]
+async fn inspect_displays_detailed(
+    state: State<'_, DesktopState>,
+) -> Result<Vec<DetailedDisplayInfo>, String> {
+    state
+        .facade
+        .inspect_displays_detailed()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn inspect_input_capabilities(
+    state: State<'_, DesktopState>,
+) -> Result<InputHardwareCapabilities, String> {
+    state
+        .facade
+        .inspect_input_capabilities()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn enumerate_cameras(
+    state: State<'_, DesktopState>,
+) -> Result<Vec<CameraDeviceDescriptor>, String> {
+    state
+        .facade
+        .enumerate_cameras()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn play_audio_test_signal(
+    state: State<'_, DesktopState>,
+    mode: AudioTestMode,
+) -> Result<String, String> {
+    state
+        .facade
+        .play_audio_test_signal(mode)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn record_and_analyze_mic(
+    state: State<'_, DesktopState>,
+    duration_ms: Option<u64>,
+) -> Result<AudioMicSampleResult, String> {
+    state
+        .facade
+        .record_and_analyze_mic(duration_ms.unwrap_or(2500))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn replay_last_mic_sample(state: State<'_, DesktopState>) -> Result<(), String> {
+    state
+        .facade
+        .replay_last_mic_sample()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn list_mounted_volumes(
+    state: State<'_, DesktopState>,
+) -> Result<Vec<MountedVolumeInfo>, String> {
+    state
+        .facade
+        .list_mounted_volumes()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn verify_removable_volume(
+    state: State<'_, DesktopState>,
+    root_path: String,
+) -> Result<String, String> {
+    state
+        .facade
+        .verify_removable_volume(&root_path)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn list_usb_ports(
+    state: State<'_, DesktopState>,
+) -> Result<Vec<UsbPortTopologyEntry>, String> {
+    state
+        .facade
+        .list_usb_ports()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn inspect_network_and_bluetooth(
+    state: State<'_, DesktopState>,
+) -> Result<NetworkEnvironmentSnapshot, String> {
+    state
+        .facade
+        .inspect_network_and_bluetooth()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn ping_local_gateway(
+    state: State<'_, DesktopState>,
+    target_ip: String,
+) -> Result<LocalNetworkPingResult, String> {
+    state
+        .facade
+        .ping_local_gateway(&target_ip)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn probe_internet_reachability(
+    state: State<'_, DesktopState>,
+) -> Result<LocalNetworkPingResult, String> {
+    state
+        .facade
+        .probe_internet_reachability()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+fn record_interactive_outcome(
+    state: State<'_, DesktopState>,
+    session_id: Option<String>,
+    module_id: String,
+    category: InspectionCategory,
+    target_key: String,
+    status: TestStatus,
+    severity: Severity,
+    confidence: ConfidenceLevel,
+    summary: String,
+    details: serde_json::Value,
+    limitations: Vec<String>,
+) -> Result<DiagnosticOutcome, String> {
+    state
+        .facade
+        .record_interactive_outcome(
+            session_id.as_deref(),
+            &module_id,
+            category,
+            &target_key,
+            status,
+            severity,
+            confidence,
+            summary,
+            details,
+            limitations,
+        )
         .map_err(|e| e.to_string())
 }
 
@@ -229,6 +405,7 @@ pub fn run() {
             let hal = Arc::new(WindowsDiscoveryHal::new());
             let facade = Arc::new(AppFacade::initialize(
                 hal.clone(),
+                hal.clone(),
                 hal,
                 store,
                 app_data_dir,
@@ -251,6 +428,20 @@ pub fn run() {
             cancel_active_diagnostic,
             list_session_diagnostics,
             list_session_temperatures,
+            get_port_guides,
+            inspect_displays_detailed,
+            inspect_input_capabilities,
+            enumerate_cameras,
+            play_audio_test_signal,
+            record_and_analyze_mic,
+            replay_last_mic_sample,
+            list_mounted_volumes,
+            verify_removable_volume,
+            list_usb_ports,
+            inspect_network_and_bluetooth,
+            ping_local_gateway,
+            probe_internet_reachability,
+            record_interactive_outcome,
             run_hardware_discovery,
             get_latest_inventory,
             start_new_session,
