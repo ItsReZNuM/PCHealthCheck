@@ -20,6 +20,7 @@ import type {
   AppRuntimeInfo,
   CreateSessionRequest,
   DiagnosticOutcome,
+  InspectionScoreSummary,
   InspectionSession,
   LiveTelemetrySnapshot,
   ModuleDescriptor,
@@ -36,7 +37,7 @@ import { HardwareOverviewView } from "./views/HardwareOverviewView";
 import { InspectionHistoryView } from "./views/InspectionHistoryView";
 import { NewInspectionView } from "./views/NewInspectionView";
 import { PhysicalInspectionView } from "./views/PhysicalInspectionView";
-import { RoadmapSectionView } from "./views/RoadmapSectionView";
+import { ReportsView } from "./views/ReportsView";
 import { SettingsView } from "./views/SettingsView";
 import { StressTestingView } from "./views/StressTestingView";
 
@@ -65,6 +66,7 @@ export const App: React.FC = () => {
   const [activeSession, setActiveSession] = useState<SessionDetail | null>(null);
   const [diagnostics, setDiagnostics] = useState<DiagnosticOutcome[]>([]);
   const [telemetry, setTelemetry] = useState<LiveTelemetrySnapshot | null>(null);
+  const [scores, setScores] = useState<InspectionScoreSummary | null>(null);
   const [runningModuleId, setRunningModuleId] = useState<string | null>(null);
   const [scanning, setScanning] = useState(false);
   const [creatingSession, setCreatingSession] = useState(false);
@@ -73,6 +75,20 @@ export const App: React.FC = () => {
   useEffect(() => {
     void bootstrap();
   }, []);
+
+  useEffect(() => {
+    if (route === "reports" || route === "dashboard") {
+      void refreshScores(activeSession?.session.id ?? null);
+    }
+  }, [route, activeSession?.session.id]);
+
+  const refreshScores = async (sessionId: string | null) => {
+    try {
+      setScores(await api.computeSessionScores(sessionId));
+    } catch {
+      // Score calculation can fail gracefully if runtime has not scanned yet.
+    }
+  };
 
   const bootstrap = async () => {
     try {
@@ -93,6 +109,7 @@ export const App: React.FC = () => {
       if (active) {
         setDiagnostics(await api.listSessionDiagnostics(active.session.id));
       }
+      await refreshScores(active?.session.id ?? null);
 
       if (!inv) {
         setScanning(true);
@@ -130,6 +147,7 @@ export const App: React.FC = () => {
         setInventory(detail.inventory);
       }
       setSessions(await api.listSessions());
+      await refreshScores(detail.session.id);
       setRoute("diagnostics");
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
@@ -147,6 +165,7 @@ export const App: React.FC = () => {
       if (detail.inventory) {
         setInventory(detail.inventory);
       }
+      await refreshScores(id);
       setRoute("dashboard");
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
@@ -181,6 +200,7 @@ export const App: React.FC = () => {
         ...prev.filter((p) => p.module_id !== outcome.module_id),
       ]);
       setTelemetry(await api.sampleLiveTelemetry());
+      await refreshScores(activeSession?.session.id ?? null);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
@@ -212,6 +232,7 @@ export const App: React.FC = () => {
             sessions={sessions}
             diagnostics={diagnostics}
             telemetry={telemetry}
+            scores={scores}
             scanning={scanning}
             onRunDiscovery={handleRunDiscovery}
             onNavigate={setRoute}
@@ -272,11 +293,11 @@ export const App: React.FC = () => {
         return <HardwareHistoryView activeSession={activeSession} />;
       case "reports":
         return (
-          <RoadmapSectionView
-            sectionTitle="Reports & Scoring"
-            targetPhase={6}
-            summary="Transparent 12-category scoring engine and local PDF, HTML, JSON, and CSV report generator with optional serial/PII redaction."
-            relatedSteps={steps.filter((s) => s.implemented_phase === 6)}
+          <ReportsView
+            activeSession={activeSession}
+            scores={scores}
+            onRefreshScores={() => refreshScores(activeSession?.session.id ?? null)}
+            onScoresUpdated={setScores}
           />
         );
       case "history":

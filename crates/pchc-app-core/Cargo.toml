@@ -12,6 +12,8 @@ chrono.workspace = true
 pchc-core = { path = "../pchc-core" }
 pchc-diagnostics = { path = "../pchc-diagnostics" }
 pchc-hal = { path = "../pchc-hal" }
+pchc-report = { path = "../pchc-report" }
+pchc-scoring = { path = "../pchc-scoring" }
 pchc-storage = { path = "../pchc-storage" }
 pchc-stress = { path = "../pchc-stress" }
 serde.workspace = true

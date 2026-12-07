@@ -9,11 +9,12 @@ use std::sync::Arc;
 use pchc_core::{
     AdditionalHardwareItem, AdvertisedSpec, AppIdentity, AudioMicSampleResult, AudioTestMode,
     BenchmarkAndStressRecord, ConfidenceLevel, CreateSessionRequest, DiagnosticOutcome,
-    EvidenceItem, ExportedSessionBundle, FirmwareSecurityReport, InspectionCategory,
-    InspectionSession, ModuleDescriptor, OsHealthReport, PeripheralGuide, PhysicalConditionSeverity,
-    PhysicalInspectionEntry, PortKind, RefurbishmentFinding, SessionDetail, SessionStatus,
-    Severity, SpecMismatch, StressProgressSnapshot, StressRunConfig, SystemInventory,
-    TemperatureSample, TestStatus, WorkflowStepDefinition, build_peripheral_guide,
+    EvidenceItem, ExportedSessionBundle, FirmwareSecurityReport, GenerateReportRequest,
+    GeneratedReportRecord, InspectionCategory, InspectionScoreSummary, InspectionSession,
+    ModuleDescriptor, OsHealthReport, PeripheralGuide, PhysicalConditionSeverity,
+    PhysicalInspectionEntry, PortKind, RefurbishmentFinding, ScoringWeightsConfig, SessionDetail,
+    SessionStatus, Severity, SpecMismatch, StressProgressSnapshot, StressRunConfig,
+    SystemInventory, TemperatureSample, TestStatus, WorkflowStepDefinition, build_peripheral_guide,
     canonical_workflow_steps, compare_advertised_spec, default_physical_inspection_catalog,
 };
 use pchc_diagnostics::{
@@ -25,6 +26,8 @@ use pchc_hal::{
     InteractivePeripheralHal, LocalNetworkPingResult, MountedVolumeInfo,
     NetworkEnvironmentSnapshot, PlatformTelemetryHal, SystemAuditHal, UsbPortTopologyEntry,
 };
+use pchc_report::{ReportBundle, ReportError, generate_report_to_dir};
+use pchc_scoring::{ScoringInput, compute_scores};
 use pchc_storage::{SqliteStore, StorageError};
 use pchc_stress::{StressEngine, StressError};
 use serde::Serialize;
@@ -46,6 +49,9 @@ pub enum AppError {
 
     #[error("stress engine error: {0}")]
     Stress(#[from] StressError),
+
+    #[error("report error: {0}")]
+    Report(#[from] ReportError),
 
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
@@ -91,6 +97,7 @@ pub struct AppFacade {
     latest_inventory: RwLock<Option<SystemInventory>>,
     active_session_id: RwLock<Option<String>>,
     active_cancel: RwLock<Option<CancellationToken>>,
+    scoring_weights: RwLock<ScoringWeightsConfig>,
 }
 
 impl AppFacade {
@@ -123,6 +130,7 @@ impl AppFacade {
             latest_inventory: RwLock::new(None),
             active_session_id: RwLock::new(None),
             active_cancel: RwLock::new(None),
+            scoring_weights: RwLock::new(ScoringWeightsConfig::default()),
         })
     }
 
@@ -571,6 +579,137 @@ impl AppFacade {
                 repair_documentation_notes: &notes,
             },
         ))
+    }
+
+    // --- Phase 6: Scoring Engine & Report Generation ---
+
+    pub async fn get_scoring_weights(&self) -> ScoringWeightsConfig {
+        self.scoring_weights.read().await.clone()
+    }
+
+    pub async fn update_scoring_weights(
+        &self,
+        weights: ScoringWeightsConfig,
+    ) -> AppResult<ScoringWeightsConfig> {
+        let sum: u16 = InspectionCategory::ALL
+            .iter()
+            .map(|c| u16::from(weights.weight_for(*c)))
+            .sum();
+        if sum == 0 {
+            return Err(AppError::Validation(
+                "At least one category weight must be greater than 0".to_string(),
+            ));
+        }
+        *self.scoring_weights.write().await = weights.clone();
+        Ok(weights)
+    }
+
+    pub async fn compute_session_scores(
+        &self,
+        session_id: Option<&str>,
+    ) -> AppResult<InspectionScoreSummary> {
+        let inv = self.get_latest_inventory().await;
+        let (diags, physical) = match session_id {
+            Some(sid) => (
+                self.store.list_diagnostic_results(sid)?,
+                self.store.list_physical_inspections(sid)?,
+            ),
+            None => (Vec::new(), Vec::new()),
+        };
+        let fw = self
+            .audit_hal
+            .inspect_firmware_and_security(inv.as_ref())
+            .await
+            .ok();
+        let os = self
+            .audit_hal
+            .inspect_windows_os_and_logs(inv.as_ref())
+            .await
+            .ok();
+        let weights = self.scoring_weights.read().await.clone();
+
+        Ok(compute_scores(&ScoringInput {
+            inventory: inv.as_ref(),
+            diagnostics: &diags,
+            physical_items: &physical,
+            firmware_report: fw.as_ref(),
+            os_report: os.as_ref(),
+            weights: &weights,
+            expected_total_checks: 14,
+        }))
+    }
+
+    pub async fn generate_session_report(
+        &self,
+        session_id: &str,
+        request: GenerateReportRequest,
+    ) -> AppResult<GeneratedReportRecord> {
+        let detail = self.store.get_session_detail(session_id)?;
+        let inv = detail.inventory.or(self.get_latest_inventory().await);
+        let diags = self.store.list_diagnostic_results(session_id)?;
+        let benchmarks = self.store.list_benchmark_and_stress(session_id)?;
+        let physical = self.store.list_physical_inspections(session_id)?;
+        let evidence = self.store.list_evidence_items(session_id)?;
+        let notes = self.store.list_user_notes(session_id, "repair_doc")?;
+        let fw = self
+            .audit_hal
+            .inspect_firmware_and_security(inv.as_ref())
+            .await
+            .ok();
+        let os = self
+            .audit_hal
+            .inspect_windows_os_and_logs(inv.as_ref())
+            .await
+            .ok();
+        let weights = self.scoring_weights.read().await.clone();
+
+        let scores = compute_scores(&ScoringInput {
+            inventory: inv.as_ref(),
+            diagnostics: &diags,
+            physical_items: &physical,
+            firmware_report: fw.as_ref(),
+            os_report: os.as_ref(),
+            weights: &weights,
+            expected_total_checks: 14,
+        });
+
+        let refurb = refurbishment::assess_refurbishment_history(
+            refurbishment::RefurbishmentInput {
+                inventory: inv.as_ref(),
+                mismatches: &detail.mismatches,
+                diagnostics: &diags,
+                physical_items: &physical,
+                os_health: os.as_ref(),
+                repair_documentation_notes: &notes,
+            },
+        );
+
+        let identity = self.identity.read().await.clone();
+        let bundle = ReportBundle {
+            identity,
+            generated_at: chrono::Utc::now(),
+            session: detail.session,
+            request,
+            inventory: inv,
+            mismatches: detail.mismatches,
+            firmware: fw,
+            os_health: os,
+            diagnostics: diags,
+            benchmarks,
+            physical_items: physical,
+            refurbishment: refurb,
+            evidence,
+            scores: scores.clone(),
+        };
+
+        let reports_dir = self.data_dir.join("reports");
+        let rec = generate_report_to_dir(bundle, &reports_dir)?;
+        self.store.save_report_record(&rec, &scores)?;
+        Ok(rec)
+    }
+
+    pub fn list_session_reports(&self, session_id: &str) -> AppResult<Vec<GeneratedReportRecord>> {
+        Ok(self.store.list_reports(session_id)?)
     }
 
     /// Starts a new inspection session, runs discovery if not yet cached, compares

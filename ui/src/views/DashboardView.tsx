@@ -12,6 +12,7 @@ import {
 import type {
   AppRuntimeInfo,
   DiagnosticOutcome,
+  InspectionScoreSummary,
   InspectionSession,
   LiveTelemetrySnapshot,
   SessionDetail,
@@ -25,6 +26,7 @@ interface DashboardViewProps {
   sessions: InspectionSession[];
   diagnostics: DiagnosticOutcome[];
   telemetry: LiveTelemetrySnapshot | null;
+  scores: InspectionScoreSummary | null;
   scanning: boolean;
   onRunDiscovery: () => void;
   onNavigate: (route: string) => void;
@@ -37,12 +39,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   sessions,
   diagnostics,
   telemetry,
+  scores,
   scanning,
   onRunDiscovery,
   onNavigate,
 }) => {
   const internalDisks = inventory?.storage.filter((s) => !s.is_removable) ?? [];
   const pnpProblems = inventory?.drivers.problem_devices.length ?? 0;
+  const criticalCount = scores?.critical_issues.length ?? 0;
 
   return (
     <div className="stack-md">
@@ -70,6 +74,23 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <div>
             <strong>Advertised vs Actual Spec Differences ({activeSession.mismatches.length}):</strong>{" "}
             {activeSession.mismatches.map((m) => `${m.field}: expected "${m.advertised_value}", found "${m.actual_value}"`).join(" | ")}
+          </div>
+        </div>
+      )}
+
+      {criticalCount > 0 && scores && (
+        <div className="banner banner-fail">
+          <ShieldAlert size={18} color="#ef4444" />
+          <div>
+            <strong>{criticalCount} Critical Failure(s) Active:</strong>{" "}
+            {scores.critical_issues.map((c) => c.title).join(" · ")}
+            <button
+              className="btn"
+              style={{ padding: "2px 8px", marginLeft: 8 }}
+              onClick={() => onNavigate("reports")}
+            >
+              Inspect Scoring &amp; Reports
+            </button>
           </div>
         </div>
       )}
@@ -117,11 +138,23 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         <div className="card">
           <div className="card-title">
             <span>Overall Health Score</span>
-            <span className="badge badge-neutral">PHASE 6</span>
+            {!scores ? (
+              <span className="badge badge-neutral">NOT SCORED</span>
+            ) : criticalCount > 0 ? (
+              <span className="badge badge-fail">CRITICAL CAP</span>
+            ) : scores.is_provisional ? (
+              <span className="badge badge-warn">PROVISIONAL</span>
+            ) : (
+              <span className="badge badge-pass">VERIFIED</span>
+            )}
           </div>
-          <div className="metric-value">Not Calculated</div>
+          <div className="metric-value">
+            {scores ? `${scores.overall_health_score.toFixed(1)} / 100` : "Not Calculated"}
+          </div>
           <div className="metric-sub">
-            Scoring Engine activates in Phase 6 after diagnostic modules execute. No synthetic score shown.
+            {scores
+              ? scores.overall_explanation
+              : "Run diagnostics or open Reports & Scoring to calculate live health indices."}
           </div>
         </div>
 
@@ -129,14 +162,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <div className="card-title">
             <span>Inspection Completeness</span>
             <span className="badge badge-info">
-              {activeSession ? `Step ${activeSession.session.current_step}/21` : "No Active Session"}
+              {activeSession ? `Step ${activeSession.session.current_step}/21` : "Ad-Hoc"}
             </span>
           </div>
           <div className="metric-value">
-            {activeSession ? `${Math.round((activeSession.session.current_step / 21) * 100)}%` : "0%"}
+            {scores
+              ? `${scores.inspection_completeness_pct.toFixed(1)}%`
+              : activeSession
+              ? `${Math.round((activeSession.session.current_step / 21) * 100)}%`
+              : "0%"}
           </div>
           <div className="metric-sub">
-            {activeSession
+            {scores
+              ? scores.completeness_explanation
+              : activeSession
               ? `Profile: ${activeSession.session.profile} (${activeSession.session.status})`
               : "Create or resume a session to track 21-step workflow progress."}
           </div>
@@ -145,18 +184,24 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         <div className="card">
           <div className="card-title">
             <span>Critical &amp; Driver Issues</span>
-            {inventory ? (
+            {criticalCount > 0 ? (
+              <span className="badge badge-fail">{criticalCount} Critical</span>
+            ) : inventory ? (
               pnpProblems > 0 ? (
                 <span className="badge badge-warn">{pnpProblems} PnP Error(s)</span>
               ) : (
-                <span className="badge badge-pass">0 PnP Errors</span>
+                <span className="badge badge-pass">0 Critical / PnP OK</span>
               )
             ) : (
               <span className="badge badge-neutral">NOT TESTED</span>
             )}
           </div>
           <div className="metric-value">
-            {inventory ? `${pnpProblems} Device Issue(s)` : "N/A"}
+            {criticalCount > 0
+              ? `${criticalCount} Critical / ${pnpProblems} PnP`
+              : inventory
+              ? `${pnpProblems} Device Issue(s)`
+              : "N/A"}
           </div>
           <div className="metric-sub">
             {inventory

@@ -5,10 +5,11 @@ use pchc_app_core::{AppFacade, AppRuntimeInfo, LiveTelemetrySnapshot, logging::i
 use pchc_core::{
     AdditionalHardwareItem, AdvertisedSpec, AppIdentity, AudioMicSampleResult, AudioTestMode,
     BenchmarkAndStressRecord, ConfidenceLevel, CreateSessionRequest, DiagnosticOutcome,
-    EvidenceItem, FirmwareSecurityReport, InspectionCategory, InspectionSession, ModuleDescriptor,
+    EvidenceItem, FirmwareSecurityReport, GenerateReportRequest, GeneratedReportRecord,
+    InspectionCategory, InspectionScoreSummary, InspectionSession, ModuleDescriptor,
     OsHealthReport, PeripheralGuide, PhysicalInspectionEntry, PortKind, RefurbishmentFinding,
-    SessionDetail, SessionStatus, Severity, StressProgressSnapshot, StressRunConfig,
-    SystemInventory, TemperatureSample, TestStatus, WorkflowStepDefinition,
+    ScoringWeightsConfig, SessionDetail, SessionStatus, Severity, StressProgressSnapshot,
+    StressRunConfig, SystemInventory, TemperatureSample, TestStatus, WorkflowStepDefinition,
 };
 use pchc_hal::{
     CameraDeviceDescriptor, DetailedDisplayInfo, InputHardwareCapabilities,
@@ -432,6 +433,59 @@ async fn assess_refurbishment_history(
 }
 
 #[tauri::command]
+async fn get_scoring_weights(state: State<'_, DesktopState>) -> Result<ScoringWeightsConfig, String> {
+    Ok(state.facade.get_scoring_weights().await)
+}
+
+#[tauri::command]
+async fn update_scoring_weights(
+    state: State<'_, DesktopState>,
+    weights: ScoringWeightsConfig,
+) -> Result<ScoringWeightsConfig, String> {
+    state
+        .facade
+        .update_scoring_weights(weights)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn compute_session_scores(
+    state: State<'_, DesktopState>,
+    session_id: Option<String>,
+) -> Result<InspectionScoreSummary, String> {
+    state
+        .facade
+        .compute_session_scores(session_id.as_deref())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn generate_session_report(
+    state: State<'_, DesktopState>,
+    session_id: String,
+    request: GenerateReportRequest,
+) -> Result<GeneratedReportRecord, String> {
+    state
+        .facade
+        .generate_session_report(&session_id, request)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn list_session_reports(
+    state: State<'_, DesktopState>,
+    session_id: String,
+) -> Result<Vec<GeneratedReportRecord>, String> {
+    state
+        .facade
+        .list_session_reports(&session_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn run_hardware_discovery(
     state: State<'_, DesktopState>,
 ) -> Result<SystemInventory, String> {
@@ -616,6 +670,11 @@ pub fn run() {
             add_repair_documentation_note,
             list_repair_documentation_notes,
             assess_refurbishment_history,
+            get_scoring_weights,
+            update_scoring_weights,
+            compute_session_scores,
+            generate_session_report,
+            list_session_reports,
             run_hardware_discovery,
             get_latest_inventory,
             start_new_session,

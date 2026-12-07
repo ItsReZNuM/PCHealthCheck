@@ -616,3 +616,90 @@ export interface RefurbishmentFinding {
   error_margin_note: string;
   recommended_followup: string;
 }
+
+export type ScoringCategoryKey =
+  | "cpu"
+  | "gpu"
+  | "ram"
+  | "storage"
+  | "battery"
+  | "display"
+  | "keyboard_touchpad"
+  | "audio_webcam"
+  | "ports_connectivity"
+  | "thermal_cooling"
+  | "firmware_software"
+  | "physical_condition";
+
+export interface ScoringWeightsConfig {
+  weights: Record<ScoringCategoryKey, number>;
+}
+
+export interface CriticalIssue {
+  source: string;
+  category: ScoringCategoryKey;
+  title: string;
+  detail: string;
+  severity: string;
+}
+
+export interface CategoryScoreBreakdown {
+  category: ScoringCategoryKey;
+  configured_weight: number;
+  effective_weight_pct: number;
+  score: number | null;
+  status_summary: string;
+  tested_count: number;
+  passed_count: number;
+  warning_count: number;
+  failed_count: number;
+  skipped_count: number;
+  not_available_count: number;
+  contains_estimates: boolean;
+  explanation: string;
+}
+
+export interface InspectionScoreSummary {
+  overall_health_score: number;
+  inspection_completeness_pct: number;
+  hardware_health_score: number;
+  software_health_score: number;
+  physical_condition_score: number;
+  battery_health_score: number | null;
+  thermal_health_score: number | null;
+  critical_issues: CriticalIssue[];
+  categories: CategoryScoreBreakdown[];
+  is_provisional: boolean;
+  overall_explanation: string;
+  completeness_explanation: string;
+  hardware_explanation: string;
+  software_explanation: string;
+  physical_explanation: string;
+  battery_explanation: string;
+  thermal_explanation: string;
+}
+
+export type ReportFormat = "PDF" | "HTML" | "JSON" | "CSV";
+
+export interface GenerateReportRequest {
+  format: ReportFormat;
+  redact_sensitive: boolean;
+  shop_name: string | null;
+  inspector_name: string | null;
+  customer_name: string | null;
+  suggested_price: string | null;
+  summary_notes: string | null;
+  signature_text: string | null;
+  technical_recommendations: string[];
+}
+
+export interface GeneratedReportRecord {
+  id: string;
+  session_id: string;
+  format: ReportFormat;
+  file_path: string;
+  redacted_sensitive: boolean;
+  overall_score: number;
+  completeness_pct: number;
+  generated_at: string;
+}

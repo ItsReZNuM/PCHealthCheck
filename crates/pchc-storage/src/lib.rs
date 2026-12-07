@@ -7,8 +7,9 @@ use std::sync::{Arc, Mutex};
 use chrono::{DateTime, Utc};
 use pchc_core::{
     AdvertisedSpec, BenchmarkAndStressRecord, ConfidenceLevel, CreateSessionRequest,
-    DiagnosticOutcome, EvidenceItem, ExportedSessionBundle, InspectionCategory, InspectionProfile,
-    InspectionSession, PhysicalConditionSeverity, PhysicalInspectionEntry, SensorComponent,
+    DiagnosticOutcome, EvidenceItem, ExportedSessionBundle, GeneratedReportRecord,
+    InspectionCategory, InspectionProfile, InspectionScoreSummary, InspectionSession,
+    PhysicalConditionSeverity, PhysicalInspectionEntry, ReportFormat, SensorComponent,
     SessionDetail, SessionStatus, Severity, SpecMismatch, SystemInventory, TemperatureSample,
     TestStatus,
 };
@@ -969,6 +970,71 @@ impl SqliteStore {
                 "SELECT content FROM user_notes WHERE session_id = ?1 AND scope = ?2 ORDER BY created_at DESC",
             )?;
             let rows = stmt.query_map(params![session_id, scope], |r| r.get::<_, String>(0))?;
+            let mut out = Vec::new();
+            for r in rows {
+                out.push(r?);
+            }
+            Ok(out)
+        })
+    }
+
+    pub fn save_report_record(
+        &self,
+        rec: &GeneratedReportRecord,
+        scores_snapshot: &InspectionScoreSummary,
+    ) -> StorageResult<()> {
+        let fmt_s = serde_json::to_string(&rec.format)?;
+        let snap_s = serde_json::to_string(scores_snapshot)?;
+        self.with_conn(|conn| {
+            conn.execute(
+                r#"
+                INSERT INTO reports (
+                    id, session_id, format, file_path, redacted_sensitive,
+                    scores_snapshot_json, generated_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                "#,
+                params![
+                    rec.id,
+                    rec.session_id,
+                    fmt_s,
+                    rec.file_path,
+                    i64::from(u8::from(rec.redacted_sensitive)),
+                    snap_s,
+                    rec.generated_at.to_rfc3339(),
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn list_reports(&self, session_id: &str) -> StorageResult<Vec<GeneratedReportRecord>> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                r#"
+                SELECT id, session_id, format, file_path, redacted_sensitive,
+                       scores_snapshot_json, generated_at
+                FROM reports
+                WHERE session_id = ?1
+                ORDER BY generated_at DESC
+                "#,
+            )?;
+            let rows = stmt.query_map(params![session_id], |row| {
+                let fmt_s: String = row.get(2)?;
+                let red_i: i64 = row.get(4)?;
+                let snap_s: String = row.get(5)?;
+                let gen_s: String = row.get(6)?;
+                let snap = parse_json_col::<InspectionScoreSummary>(&snap_s)?;
+                Ok(GeneratedReportRecord {
+                    id: row.get(0)?,
+                    session_id: row.get(1)?,
+                    format: parse_json_col::<ReportFormat>(&fmt_s)?,
+                    file_path: row.get(3)?,
+                    redacted_sensitive: red_i != 0,
+                    overall_score: snap.overall_health_score,
+                    completeness_pct: snap.inspection_completeness_pct,
+                    generated_at: parse_rfc3339(&gen_s)?,
+                })
+            })?;
             let mut out = Vec::new();
             for r in rows {
                 out.push(r?);

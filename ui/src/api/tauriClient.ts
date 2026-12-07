@@ -13,7 +13,10 @@ import type {
   DiagnosticOutcome,
   EvidenceItem,
   FirmwareSecurityReport,
+  GeneratedReportRecord,
+  GenerateReportRequest,
   InputHardwareCapabilities,
+  InspectionScoreSummary,
   InspectionSession,
   LiveTelemetrySnapshot,
   LocalNetworkPingResult,
@@ -25,6 +28,7 @@ import type {
   PhysicalInspectionEntry,
   PortKind,
   RefurbishmentFinding,
+  ScoringWeightsConfig,
   SessionDetail,
   SessionStatus,
   StressProgressSnapshot,
@@ -151,4 +155,13 @@ export const api = {
     invoke<string[]>("list_repair_documentation_notes", { sessionId }),
   assessRefurbishmentHistory: (sessionId: string | null) =>
     invoke<RefurbishmentFinding[]>("assess_refurbishment_history", { sessionId }),
+  getScoringWeights: () => invoke<ScoringWeightsConfig>("get_scoring_weights"),
+  updateScoringWeights: (weights: ScoringWeightsConfig) =>
+    invoke<ScoringWeightsConfig>("update_scoring_weights", { weights }),
+  computeSessionScores: (sessionId: string | null) =>
+    invoke<InspectionScoreSummary>("compute_session_scores", { sessionId }),
+  generateSessionReport: (sessionId: string, request: GenerateReportRequest) =>
+    invoke<GeneratedReportRecord>("generate_session_report", { sessionId, request }),
+  listSessionReports: (sessionId: string) =>
+    invoke<GeneratedReportRecord[]>("list_session_reports", { sessionId }),
 };
