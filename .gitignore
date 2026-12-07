@@ -19,6 +19,7 @@ npm-debug.log*
 *.pchc.json
 /pchc_data/
 /logs/
+/dist/
 
 # OS files
 .DS_Store
