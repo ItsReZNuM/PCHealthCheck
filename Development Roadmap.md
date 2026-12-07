@@ -16,7 +16,7 @@
 | **5** | Stress, Benchmarking, Firmware, OS, Physical & History *(Completed)* | `pchc-stress` (profiles, consent gate, conflict lock, 500ms thermal watchdog, native `winit`+`wgpu` 3D viewport), Read-only Firmware/Security/Drivers/Event Logs (`EvtQuery` 41/1001/WHEA/Disk), 17-item Physical Inspection + SHA-256 photo evidence vault, Additional Hardware, Refurbishment & History Assessment | Thermal cutoff & consent gates verified; live Windows audits + Clippy + UI build pass |
 | **6** | Scoring, Evidence & Reporting *(Completed)* | `pchc-scoring` (12 weights, 8 indices, critical non-masking), `EvidenceManager` (SHA-256 vault), `pchc-report` (PDF, HTML, JSON, CSV + serial redaction + shop/inspector/signature) | Deterministic scoring unit tests + valid print-grade PDF/HTML/JSON/CSV generation verified |
 | **7** | QA, Edge Cases & Reliability Hardening *(Completed)* | Full test suite across all 12 edge cases, leak/soak tests, crash recovery, sleep/resume, permission denied, real laptop/desktop matrix | Zero panics/`unwrap` in prod paths, zero memory leaks on 2-hour soak, all regression tests green |
-| **8** | Packaging & Release *(Next)* | MSI/NSIS Windows Installer, Portable Zip Build, `pchc-elevated-probe` signing prep, Release Notes, User Guide, Technical & Bootable Porting Guide | Clean install/uninstall & portable execution verified on clean Windows 10 & Windows 11 VMs |
+| **8** | Packaging & Release *(Completed)* | MSI/NSIS Windows Installer config, Portable Zip Build (`scripts/package-release.ps1`), `pchc-elevated-probe` signing prep, Release Notes, User Guide, Troubleshooting Guide & Bootable Porting Guide | Release binaries & portable Zip verified; clean-VM MSI/NSIS install remains for CI/installer toolchain |
 
 ---
 

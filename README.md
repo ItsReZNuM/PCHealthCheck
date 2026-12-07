@@ -8,16 +8,24 @@ The core diagnostic, scoring, persistence, and reporting crates are strictly dec
 
 - **Full Hardware Discovery:** SMBIOS, CPUID, DXGI, SetupAPI/PnP, WASAPI, IP Helper, and WMI inventory with optional advertised-vs-actual spec comparison.
 - **Non-Blocking Diagnostics:** Dedicated worker execution with explicit 8-state outcomes (`PASS`, `FAIL`, `WARNING`, `SKIPPED`, `NOT_TESTED`, `NOT_AVAILABLE`, `USER_VERIFICATION_REQUIRED`, `NOT_SUPPORTED`).
-- **Interactive Peripheral Guides:** Step-by-step instructions and safe temporary-file verification for user-assisted and peripheral-dependent tests.
-- **Offline-First & Local Persistence:** Local SQLite storage (WAL mode), session crash recovery, portable JSON session export/import, and strict CSP (`connect-src 'none'`).
+- **Interactive Peripheral Guides:** Step-by-step instructions and safe temporary-file verification for user-assisted and peripheral-dependent tests (USB, Display, Keyboard/Touchpad/Mouse, Audio/Mic, Webcam, Network/Bluetooth).
+- **Stress Engine & Safety Watchdogs:** Configurable CPU, GPU, RAM, thermal, and battery stress workloads with consent gating, conflict locks, 500 ms thermal cutoff, sleep/suspend gap handling, and optional `winit`+`wgpu` 3D viewport.
+- **Physical Grading & Refurbishment Correlation:** 17-item visual defect workflow with local SHA-256 photo vault, read-only UEFI/Security/Event Log audits, and evidence-backed refurbishment findings.
+- **Scoring & Offline Reporting:** Transparent 12-category weighted scoring (8 health indices, non-masking critical issue guard) and local PDF, HTML, JSON, and CSV export with optional serial/PII redaction.
+- **Offline-First & Local Persistence:** Local SQLite storage (WAL mode), session crash recovery, portable `.pchc.json` session export/import, and strict CSP (`connect-src 'none'`).
 
 ## Architecture Overview
 
-- `crates/pchc-core` — Platform-independent domain models, status contracts, and workflow definitions.
-- `crates/pchc-hal` — OS-agnostic Hardware Abstraction Layer traits.
+- `crates/pchc-core` — Platform-independent domain models, status contracts, workflow definitions, and scoring/report schemas.
+- `crates/pchc-hal` — OS-agnostic Hardware Abstraction Layer traits (`HardwareDiscoveryHal`, `PlatformTelemetryHal`, `InteractivePeripheralHal`, `SystemAuditHal`).
+- `crates/pchc-diagnostics` — Automated hardware diagnostic engines and refurbishment assessment logic.
+- `crates/pchc-stress` — Stress workload engine, thermal watchdog, sleep-gap classifier, and 3D render viewport.
+- `crates/pchc-scoring` — 12-category weighted scoring engine with dynamic weight normalization.
+- `crates/pchc-report` — Print-ready PDF, HTML, JSON, and CSV report generator with PII/serial redaction.
+- `crates/pchc-storage` — Local SQLite repository (WAL mode), migrations, crash recovery, and backups.
+- `crates/pchc-app-core` — Session management, rotating logging, evidence hashing, and application facade.
 - `crates/pchc-platform-windows` — Windows 10/11 user-mode HAL implementation.
-- `crates/pchc-storage` — Local SQLite repository, migrations, recovery, and backups.
-- `crates/pchc-app-core` — Session management, logging, and application facade.
+- `crates/pchc-elevated-probe` — Minimal UAC-elevated helper for raw SATA/NVMe SMART IOCTLs.
 - `apps/pchc-desktop` & `ui/` — Tauri 2 desktop host and dark-theme TypeScript UI with bundled Inter font.
 
 ## Prerequisites & Build
@@ -35,7 +43,10 @@ npm --prefix ui run build
 # Backend checks, workspace tests, and desktop build
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-cargo build -p pchc-desktop
+cargo build -p pchc-desktop -p pchc-elevated-probe
+
+# Build release binaries and Portable Windows x64 ZIP package under dist/
+powershell -ExecutionPolicy Bypass -File .\scripts\package-release.ps1
 ```
 
 ## Screenshots
@@ -72,6 +83,10 @@ _Screenshot slot: `docs/screenshots/07-reports.png`_
 
 ## Documentation
 
+- [User Guide](docs/User_Guide.md)
+- [Troubleshooting Guide](docs/Troubleshooting_Guide.md)
+- [Bootable Edition Porting Guide](docs/Bootable_Edition_Porting_Guide.md)
+- [Release Notes (v0.1.0)](docs/Release_Notes_v0.1.0.md)
 - [Technical Research](Technical%20Research.md)
 - [Feature Matrix](Feature%20Matrix.md)
 - [Architecture](Architecture.md)
