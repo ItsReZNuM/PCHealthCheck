@@ -11,7 +11,9 @@ import {
 } from "lucide-react";
 import type {
   AppRuntimeInfo,
+  DiagnosticOutcome,
   InspectionSession,
+  LiveTelemetrySnapshot,
   SessionDetail,
   SystemInventory,
 } from "../types/domain";
@@ -21,6 +23,8 @@ interface DashboardViewProps {
   inventory: SystemInventory | null;
   activeSession: SessionDetail | null;
   sessions: InspectionSession[];
+  diagnostics: DiagnosticOutcome[];
+  telemetry: LiveTelemetrySnapshot | null;
   scanning: boolean;
   onRunDiscovery: () => void;
   onNavigate: (route: string) => void;
@@ -31,6 +35,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   inventory,
   activeSession,
   sessions,
+  diagnostics,
+  telemetry,
   scanning,
   onRunDiscovery,
   onNavigate,
@@ -162,11 +168,25 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         <div className="card">
           <div className="card-title">
             <span>CPU &amp; GPU Thermal</span>
-            <span className="badge badge-neutral">PHASE 3</span>
+            <span className="badge badge-info">LIVE</span>
           </div>
-          <div className="metric-value">Not Polled</div>
+          <div className="metric-value">
+            {telemetry
+              ? `${
+                  telemetry.cpu.acpi_temp_celsius != null
+                    ? `${telemetry.cpu.acpi_temp_celsius.toFixed(0)}°C`
+                    : "CPU N/A"
+                } / ${
+                  telemetry.gpus[0]?.temp_celsius != null
+                    ? `${telemetry.gpus[0].temp_celsius.toFixed(0)}°C`
+                    : "GPU N/A"
+                }`
+              : "Not Polled"}
+          </div>
           <div className="metric-sub">
-            Live temperature &amp; cooling telemetry starts in Phase 3 (Thermal Diagnostics).
+            {diagnostics.length > 0
+              ? `${diagnostics.length} Phase 3 diagnostic module(s) executed in active session.`
+              : "Open Diagnostics to poll live sensors or run thermal & cooling tests."}
           </div>
         </div>
       </div>

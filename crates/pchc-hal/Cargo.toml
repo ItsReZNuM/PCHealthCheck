@@ -10,4 +10,5 @@ workspace = true
 [dependencies]
 async-trait.workspace = true
 pchc-core = { path = "../pchc-core" }
+serde.workspace = true
 thiserror.workspace = true

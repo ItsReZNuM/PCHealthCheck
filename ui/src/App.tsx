@@ -19,13 +19,17 @@ import { NAV_ITEMS } from "./navigation";
 import type {
   AppRuntimeInfo,
   CreateSessionRequest,
+  DiagnosticOutcome,
   InspectionSession,
+  LiveTelemetrySnapshot,
+  ModuleDescriptor,
   SessionDetail,
   SystemInventory,
   WorkflowStepDefinition,
 } from "./types/domain";
 import { AboutView } from "./views/AboutView";
 import { DashboardView } from "./views/DashboardView";
+import { DiagnosticsView } from "./views/DiagnosticsView";
 import { HardwareOverviewView } from "./views/HardwareOverviewView";
 import { InspectionHistoryView } from "./views/InspectionHistoryView";
 import { NewInspectionView } from "./views/NewInspectionView";
@@ -51,9 +55,13 @@ export const App: React.FC = () => {
   const [route, setRoute] = useState<string>("dashboard");
   const [runtime, setRuntime] = useState<AppRuntimeInfo | null>(null);
   const [steps, setSteps] = useState<WorkflowStepDefinition[]>([]);
+  const [phase3Modules, setPhase3Modules] = useState<ModuleDescriptor[]>([]);
   const [inventory, setInventory] = useState<SystemInventory | null>(null);
   const [sessions, setSessions] = useState<InspectionSession[]>([]);
   const [activeSession, setActiveSession] = useState<SessionDetail | null>(null);
+  const [diagnostics, setDiagnostics] = useState<DiagnosticOutcome[]>([]);
+  const [telemetry, setTelemetry] = useState<LiveTelemetrySnapshot | null>(null);
+  const [runningModuleId, setRunningModuleId] = useState<string | null>(null);
   const [scanning, setScanning] = useState(false);
   const [creatingSession, setCreatingSession] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -64,18 +72,23 @@ export const App: React.FC = () => {
 
   const bootstrap = async () => {
     try {
-      const [rt, wf, inv, sessList, active] = await Promise.all([
+      const [rt, wf, p3Mods, inv, sessList, active] = await Promise.all([
         api.getRuntimeInfo(),
         api.getWorkflowSteps(),
+        api.getPhase3Modules(),
         api.getLatestInventory(),
         api.listSessions(),
         api.getActiveSession(),
       ]);
       setRuntime(rt);
       setSteps(wf);
+      setPhase3Modules(p3Mods);
       setInventory(inv);
       setSessions(sessList);
       setActiveSession(active);
+      if (active) {
+        setDiagnostics(await api.listSessionDiagnostics(active.session.id));
+      }
 
       if (!inv) {
         setScanning(true);
@@ -108,11 +121,12 @@ export const App: React.FC = () => {
     try {
       const detail = await api.startNewSession(req);
       setActiveSession(detail);
+      setDiagnostics([]);
       if (detail.inventory) {
         setInventory(detail.inventory);
       }
       setSessions(await api.listSessions());
-      setRoute("dashboard");
+      setRoute("diagnostics");
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
@@ -125,6 +139,7 @@ export const App: React.FC = () => {
     try {
       const detail = await api.openSession(id);
       setActiveSession(detail);
+      setDiagnostics(await api.listSessionDiagnostics(id));
       if (detail.inventory) {
         setInventory(detail.inventory);
       }
@@ -139,6 +154,47 @@ export const App: React.FC = () => {
     setRuntime((prev) => (prev ? { ...prev, identity: updated } : prev));
   };
 
+  const handleRefreshTelemetry = async () => {
+    setErrorMsg(null);
+    try {
+      setTelemetry(await api.sampleLiveTelemetry());
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleRunModule = async (moduleId: string, elevatedSmart: boolean) => {
+    setErrorMsg(null);
+    setRunningModuleId(moduleId);
+    try {
+      const outcome = await api.runDiagnosticModule(
+        activeSession?.session.id ?? null,
+        moduleId,
+        elevatedSmart
+      );
+      setDiagnostics((prev) => [
+        outcome,
+        ...prev.filter((p) => p.module_id !== outcome.module_id),
+      ]);
+      setTelemetry(await api.sampleLiveTelemetry());
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRunningModuleId(null);
+    }
+  };
+
+  const handleRunAllPhase3 = async () => {
+    for (const mod of phase3Modules) {
+      await handleRunModule(mod.id, false);
+    }
+  };
+
+  const handleCancelDiagnostic = async () => {
+    await api.cancelActiveDiagnostic();
+    setRunningModuleId(null);
+  };
+
   const currentNav = NAV_ITEMS.find((n) => n.id === route) ?? NAV_ITEMS[0];
 
   const renderContent = () => {
@@ -150,6 +206,8 @@ export const App: React.FC = () => {
             inventory={inventory}
             activeSession={activeSession}
             sessions={sessions}
+            diagnostics={diagnostics}
+            telemetry={telemetry}
             scanning={scanning}
             onRunDiscovery={handleRunDiscovery}
             onNavigate={setRoute}
@@ -173,11 +231,17 @@ export const App: React.FC = () => {
         );
       case "diagnostics":
         return (
-          <RoadmapSectionView
-            sectionTitle="Diagnostics"
-            targetPhase={3}
-            summary="Automated CPU, GPU, RAM, Storage SMART, Battery, and Thermal diagnostics (Phase 3) plus interactive Display, Input, Audio, Webcam, USB, and Network tests (Phase 4) will run here."
-            relatedSteps={steps.filter((s) => s.implemented_phase === 3 || s.implemented_phase === 4)}
+          <DiagnosticsView
+            activeSession={activeSession}
+            modules={phase3Modules}
+            results={diagnostics}
+            telemetry={telemetry}
+            phase4Steps={steps.filter((s) => s.implemented_phase === 4)}
+            onRefreshTelemetry={handleRefreshTelemetry}
+            onRunModule={handleRunModule}
+            onRunAll={handleRunAllPhase3}
+            onCancel={handleCancelDiagnostic}
+            runningModuleId={runningModuleId}
           />
         );
       case "stress_testing":

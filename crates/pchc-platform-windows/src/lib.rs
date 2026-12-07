@@ -4,19 +4,26 @@
 //! in this crate behind `pchc_hal::HardwareDiscoveryHal`.
 
 mod audio_net;
+mod battery_ioctl;
 mod cpu;
 mod dxgi_display;
 mod pnp_usb;
 mod smbios;
+mod storage_smart;
 mod sys_security;
+mod telemetry_cpu_gpu;
 mod wmi_probes;
 
 use async_trait::async_trait;
 use chrono::Utc;
 use pchc_core::{
-    BatterySummary, CpuSummary, DataSource, DriverHealthSummary, MemorySummary, SystemInventory,
+    BatterySummary, CpuSummary, DataSource, DriverHealthSummary, MemorySummary,
+    StorageSmartSnapshot, SystemInventory,
 };
-use pchc_hal::{HalError, HardwareDiscoveryHal};
+use pchc_hal::{
+    BatteryLiveSnapshot, BatteryReportHistoryEntry, CpuTelemetrySnapshot, GpuTelemetrySnapshot,
+    HalError, HardwareDiscoveryHal, PlatformTelemetryHal,
+};
 
 #[derive(Debug, Default)]
 pub struct WindowsDiscoveryHal;
@@ -41,6 +48,52 @@ impl HardwareDiscoveryHal for WindowsDiscoveryHal {
         tokio::task::spawn_blocking(discover_blocking)
             .await
             .map_err(|e| HalError::QueryFailed(format!("discovery task panicked/cancelled: {e}")))?
+    }
+}
+
+/// Public synchronous helper used by `pchc-elevated-probe` when invoked as Admin.
+pub fn read_storage_smart_sync() -> Vec<StorageSmartSnapshot> {
+    storage_smart::read_storage_smart_blocking()
+}
+
+#[async_trait]
+impl PlatformTelemetryHal for WindowsDiscoveryHal {
+    async fn sample_cpu_telemetry(&self) -> Result<CpuTelemetrySnapshot, HalError> {
+        tokio::task::spawn_blocking(telemetry_cpu_gpu::sample_cpu_telemetry_blocking)
+            .await
+            .map_err(|e| HalError::QueryFailed(format!("cpu telemetry task failed: {e}")))
+    }
+
+    async fn sample_gpu_telemetry(&self) -> Result<Vec<GpuTelemetrySnapshot>, HalError> {
+        tokio::task::spawn_blocking(telemetry_cpu_gpu::sample_gpu_telemetry_blocking)
+            .await
+            .map_err(|e| HalError::QueryFailed(format!("gpu telemetry task failed: {e}")))
+    }
+
+    async fn read_storage_smart(&self) -> Result<Vec<StorageSmartSnapshot>, HalError> {
+        tokio::task::spawn_blocking(storage_smart::read_storage_smart_blocking)
+            .await
+            .map_err(|e| HalError::QueryFailed(format!("storage SMART task failed: {e}")))
+    }
+
+    async fn read_battery_live(&self) -> Result<BatteryLiveSnapshot, HalError> {
+        tokio::task::spawn_blocking(battery_ioctl::read_battery_live_blocking)
+            .await
+            .map_err(|e| HalError::QueryFailed(format!("battery IOCTL task failed: {e}")))
+    }
+
+    async fn run_battery_report_history(&self) -> Result<Vec<BatteryReportHistoryEntry>, HalError> {
+        tokio::task::spawn_blocking(battery_ioctl::run_battery_report_history_blocking)
+            .await
+            .map_err(|e| HalError::QueryFailed(format!("batteryreport task failed: {e}")))?
+            .map_err(HalError::QueryFailed)
+    }
+
+    async fn run_elevated_storage_smart(&self) -> Result<Vec<StorageSmartSnapshot>, HalError> {
+        tokio::task::spawn_blocking(storage_smart::run_elevated_storage_smart_blocking)
+            .await
+            .map_err(|e| HalError::QueryFailed(format!("elevated probe task failed: {e}")))?
+            .map_err(HalError::PermissionDenied)
     }
 }
 
@@ -191,6 +244,19 @@ mod tests {
         assert!(inv.cpu.logical_threads.unwrap_or(0) > 0);
         assert!(inv.memory.total_physical_mb.unwrap_or(0) > 0);
         assert!(inv.drivers.total_pnp_devices > 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn live_windows_phase3_telemetry_probes_succeed() -> Result<(), HalError> {
+        let hal = WindowsDiscoveryHal::new();
+        let cpu = hal.sample_cpu_telemetry().await?;
+        assert!(cpu.total_usage_pct.is_some());
+        let gpus = hal.sample_gpu_telemetry().await?;
+        assert!(!gpus.is_empty());
+        let smart = hal.read_storage_smart().await?;
+        assert!(!smart.is_empty());
+        let _bat = hal.read_battery_live().await?;
         Ok(())
     }
 }

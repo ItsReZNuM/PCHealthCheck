@@ -10,6 +10,7 @@ workspace = true
 [dependencies]
 chrono.workspace = true
 pchc-core = { path = "../pchc-core" }
+pchc-diagnostics = { path = "../pchc-diagnostics" }
 pchc-hal = { path = "../pchc-hal" }
 pchc-storage = { path = "../pchc-storage" }
 serde.workspace = true
@@ -17,9 +18,11 @@ serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tokio-util.workspace = true
 tracing.workspace = true
 tracing-appender.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
 async-trait.workspace = true
+uuid.workspace = true

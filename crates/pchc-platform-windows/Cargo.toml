@@ -10,11 +10,15 @@ workspace = true
 [dependencies]
 async-trait.workspace = true
 chrono.workspace = true
+nvml-wrapper.workspace = true
 pchc-core = { path = "../pchc-core" }
 pchc-hal = { path = "../pchc-hal" }
+quick-xml.workspace = true
 raw-cpuid.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 smbios-lib.workspace = true
 tokio.workspace = true
+uuid.workspace = true
 windows.workspace = true
 wmi.workspace = true

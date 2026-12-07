@@ -4,6 +4,8 @@ members = [
     "crates/pchc-core",
     "crates/pchc-hal",
     "crates/pchc-platform-windows",
+    "crates/pchc-elevated-probe",
+    "crates/pchc-diagnostics",
     "crates/pchc-storage",
     "crates/pchc-app-core",
     "apps/pchc-desktop/src-tauri",
@@ -22,7 +24,12 @@ panic = "deny"
 [workspace.dependencies]
 async-trait = "0.1"
 chrono = { version = "0.4", features = ["serde"] }
+core_affinity = "0.8"
+nvml-wrapper = "0.10"
+pollster = "0.4"
+quick-xml = "0.37"
 raw-cpuid = "11"
+rayon = "1.10"
 rusqlite = { version = "0.32", features = ["bundled", "backup"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -32,10 +39,12 @@ tauri = { version = "2", features = [] }
 tauri-build = { version = "2", features = [] }
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "time"] }
+tokio-util = "0.7"
 tracing = "0.1"
 tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 uuid = { version = "1", features = ["v4", "serde"] }
+wgpu = "24"
 wmi = "0.14"
 
 [workspace.dependencies.windows]
@@ -55,15 +64,20 @@ features = [
     "Win32_Networking_WinSock",
     "Win32_Security",
     "Win32_Storage_FileSystem",
+    "Win32_Storage_IscsiDisc",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
+    "Win32_System_EventLog",
+    "Win32_System_IO",
     "Win32_System_Ioctl",
     "Win32_System_Memory",
+    "Win32_System_Performance",
     "Win32_System_Power",
     "Win32_System_Registry",
     "Win32_System_SystemInformation",
     "Win32_System_SystemServices",
     "Win32_System_Threading",
     "Win32_System_WindowsProgramming",
+    "Win32_UI_Shell",
     "Win32_UI_Shell_PropertiesSystem",
 ]

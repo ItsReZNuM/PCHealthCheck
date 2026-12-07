@@ -1,10 +1,11 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use pchc_app_core::{AppFacade, AppRuntimeInfo, logging::init_logging};
+use pchc_app_core::{AppFacade, AppRuntimeInfo, LiveTelemetrySnapshot, logging::init_logging};
 use pchc_core::{
-    AdvertisedSpec, AppIdentity, CreateSessionRequest, InspectionSession, SessionDetail,
-    SessionStatus, SystemInventory, WorkflowStepDefinition,
+    AdvertisedSpec, AppIdentity, CreateSessionRequest, DiagnosticOutcome, InspectionSession,
+    ModuleDescriptor, SessionDetail, SessionStatus, SystemInventory, TemperatureSample,
+    WorkflowStepDefinition,
 };
 use pchc_platform_windows::WindowsDiscoveryHal;
 use pchc_storage::SqliteStore;
@@ -36,6 +37,64 @@ async fn update_product_name(
 #[tauri::command]
 fn get_workflow_steps(state: State<'_, DesktopState>) -> Vec<WorkflowStepDefinition> {
     state.facade.workflow_steps()
+}
+
+#[tauri::command]
+fn get_phase3_modules(state: State<'_, DesktopState>) -> Vec<ModuleDescriptor> {
+    state.facade.phase3_diagnostic_modules()
+}
+
+#[tauri::command]
+async fn sample_live_telemetry(
+    state: State<'_, DesktopState>,
+) -> Result<LiveTelemetrySnapshot, String> {
+    state
+        .facade
+        .sample_live_telemetry()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn run_diagnostic_module(
+    state: State<'_, DesktopState>,
+    session_id: Option<String>,
+    module_id: String,
+    use_elevated_smart: bool,
+) -> Result<DiagnosticOutcome, String> {
+    state
+        .facade
+        .run_diagnostic_module(session_id.as_deref(), &module_id, use_elevated_smart)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn cancel_active_diagnostic(state: State<'_, DesktopState>) -> Result<bool, String> {
+    Ok(state.facade.cancel_active_diagnostic().await)
+}
+
+#[tauri::command]
+fn list_session_diagnostics(
+    state: State<'_, DesktopState>,
+    session_id: String,
+) -> Result<Vec<DiagnosticOutcome>, String> {
+    state
+        .facade
+        .list_session_diagnostics(&session_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn list_session_temperatures(
+    state: State<'_, DesktopState>,
+    session_id: String,
+    limit: Option<usize>,
+) -> Result<Vec<TemperatureSample>, String> {
+    state
+        .facade
+        .list_session_temperatures(&session_id, limit.unwrap_or(50))
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -168,7 +227,13 @@ pub fn run() {
             let log_guard = init_logging(&logs_dir)?;
             let store = SqliteStore::open(&db_path)?;
             let hal = Arc::new(WindowsDiscoveryHal::new());
-            let facade = Arc::new(AppFacade::initialize(hal, store, app_data_dir, logs_dir)?);
+            let facade = Arc::new(AppFacade::initialize(
+                hal.clone(),
+                hal,
+                store,
+                app_data_dir,
+                logs_dir,
+            )?);
 
             app.manage(DesktopState {
                 facade,
@@ -180,6 +245,12 @@ pub fn run() {
             get_runtime_info,
             update_product_name,
             get_workflow_steps,
+            get_phase3_modules,
+            sample_live_telemetry,
+            run_diagnostic_module,
+            cancel_active_diagnostic,
+            list_session_diagnostics,
+            list_session_temperatures,
             run_hardware_discovery,
             get_latest_inventory,
             start_new_session,

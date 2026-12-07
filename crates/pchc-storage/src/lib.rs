@@ -6,8 +6,9 @@ use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Utc};
 use pchc_core::{
-    AdvertisedSpec, CreateSessionRequest, ExportedSessionBundle, InspectionProfile,
-    InspectionSession, SessionDetail, SessionStatus, SpecMismatch, SystemInventory,
+    AdvertisedSpec, ConfidenceLevel, CreateSessionRequest, DiagnosticOutcome, ExportedSessionBundle,
+    InspectionCategory, InspectionProfile, InspectionSession, SensorComponent, SessionDetail,
+    SessionStatus, Severity, SpecMismatch, SystemInventory, TemperatureSample, TestStatus,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use thiserror::Error;
@@ -534,6 +535,188 @@ impl SqliteStore {
             let backup = rusqlite::backup::Backup::new(conn, &mut backup_conn)?;
             backup.run_to_completion(100, std::time::Duration::from_millis(10), None)?;
             Ok(())
+        })
+    }
+
+    pub fn save_diagnostic_result(
+        &self,
+        session_id: &str,
+        outcome: &DiagnosticOutcome,
+    ) -> StorageResult<()> {
+        let now = Utc::now().to_rfc3339();
+        let cat_json = serde_json::to_string(&outcome.category)?;
+        let status_json = serde_json::to_string(&outcome.status)?;
+        let sev_json = serde_json::to_string(&outcome.severity)?;
+        let conf_json = serde_json::to_string(&outcome.confidence)?;
+        let details_json = serde_json::to_string(&outcome.details)?;
+        let lim_json = serde_json::to_string(&outcome.limitations)?;
+        let exec_at = outcome.executed_at.to_rfc3339();
+
+        self.with_conn(|conn| {
+            let tx = conn.transaction()?;
+            let updated = tx.execute(
+                "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
+                params![now, session_id],
+            )?;
+            if updated == 0 {
+                return Err(StorageError::NotFound(session_id.to_string()));
+            }
+            // Replace any prior result for the same (session_id, module_id, target_key) on repeat runs
+            tx.execute(
+                "DELETE FROM diagnostic_results WHERE session_id = ?1 AND module_id = ?2 AND target_key = ?3",
+                params![session_id, outcome.module_id, outcome.target_key],
+            )?;
+            tx.execute(
+                r#"
+                INSERT INTO diagnostic_results (
+                    id, session_id, module_id, category, target_key, status,
+                    severity, confidence, summary, details_json, limitations_json,
+                    executed_at, duration_ms
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                "#,
+                params![
+                    outcome.id,
+                    session_id,
+                    outcome.module_id,
+                    cat_json,
+                    outcome.target_key,
+                    status_json,
+                    sev_json,
+                    conf_json,
+                    outcome.summary,
+                    details_json,
+                    lim_json,
+                    exec_at,
+                    i64::try_from(outcome.duration_ms).unwrap_or(i64::MAX),
+                ],
+            )?;
+            tx.commit()?;
+            Ok(())
+        })
+    }
+
+    pub fn list_diagnostic_results(&self, session_id: &str) -> StorageResult<Vec<DiagnosticOutcome>> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                r#"
+                SELECT id, module_id, category, target_key, status, severity,
+                       confidence, summary, details_json, limitations_json,
+                       executed_at, duration_ms
+                FROM diagnostic_results
+                WHERE session_id = ?1
+                ORDER BY executed_at DESC
+                "#,
+            )?;
+            let rows = stmt.query_map(params![session_id], |row| {
+                let cat_s: String = row.get(2)?;
+                let status_s: String = row.get(4)?;
+                let sev_s: String = row.get(5)?;
+                let conf_s: String = row.get(6)?;
+                let det_s: String = row.get(8)?;
+                let lim_s: String = row.get(9)?;
+                let exec_s: String = row.get(10)?;
+                let dur_i: i64 = row.get(11)?;
+
+                Ok(DiagnosticOutcome {
+                    id: row.get(0)?,
+                    module_id: row.get(1)?,
+                    category: parse_json_col::<InspectionCategory>(&cat_s)?,
+                    target_key: row.get(3)?,
+                    status: parse_json_col::<TestStatus>(&status_s)?,
+                    severity: parse_json_col::<Severity>(&sev_s)?,
+                    confidence: parse_json_col::<ConfidenceLevel>(&conf_s)?,
+                    summary: row.get(7)?,
+                    details: parse_json_col::<serde_json::Value>(&det_s)?,
+                    limitations: parse_json_col::<Vec<String>>(&lim_s)?,
+                    executed_at: parse_rfc3339(&exec_s)?,
+                    duration_ms: u64::try_from(dur_i).unwrap_or(0),
+                })
+            })?;
+            let mut out = Vec::new();
+            for r in rows {
+                out.push(r?);
+            }
+            Ok(out)
+        })
+    }
+
+    pub fn save_temperature_samples(
+        &self,
+        session_id: &str,
+        samples: &[TemperatureSample],
+    ) -> StorageResult<()> {
+        if samples.is_empty() {
+            return Ok(());
+        }
+        self.with_conn(|conn| {
+            let tx = conn.transaction()?;
+            for s in samples {
+                tx.execute(
+                    r#"
+                    INSERT INTO temperature_samples (
+                        session_id, sampled_at, sensor_id, sensor_label, component,
+                        value_celsius, fan_rpm, power_watts, clock_mhz, throttling_flags
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                    "#,
+                    params![
+                        session_id,
+                        s.sampled_at.to_rfc3339(),
+                        s.sensor_id,
+                        s.sensor_label,
+                        serde_json::to_string(&s.component)?,
+                        s.value_celsius.map(f64::from),
+                        s.fan_rpm.map(i64::from),
+                        s.power_watts.map(f64::from),
+                        s.clock_mhz.map(f64::from),
+                        s.throttling_flags,
+                    ],
+                )?;
+            }
+            tx.commit()?;
+            Ok(())
+        })
+    }
+
+    pub fn list_temperature_samples(
+        &self,
+        session_id: &str,
+        limit: usize,
+    ) -> StorageResult<Vec<TemperatureSample>> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                r#"
+                SELECT sampled_at, sensor_id, sensor_label, component,
+                       value_celsius, fan_rpm, power_watts, clock_mhz, throttling_flags
+                FROM temperature_samples
+                WHERE session_id = ?1
+                ORDER BY id DESC
+                LIMIT ?2
+                "#,
+            )?;
+            let rows = stmt.query_map(params![session_id, limit as i64], |row| {
+                let ts_s: String = row.get(0)?;
+                let comp_s: String = row.get(3)?;
+                let val_c: Option<f64> = row.get(4)?;
+                let fan_i: Option<i64> = row.get(5)?;
+                let pow_w: Option<f64> = row.get(6)?;
+                let clk_m: Option<f64> = row.get(7)?;
+                Ok(TemperatureSample {
+                    sampled_at: parse_rfc3339(&ts_s)?,
+                    sensor_id: row.get(1)?,
+                    sensor_label: row.get(2)?,
+                    component: parse_json_col::<SensorComponent>(&comp_s)?,
+                    value_celsius: val_c.map(|v| v as f32),
+                    fan_rpm: fan_i.and_then(|v| u32::try_from(v).ok()),
+                    power_watts: pow_w.map(|v| v as f32),
+                    clock_mhz: clk_m.map(|v| v as f32),
+                    throttling_flags: row.get(8)?,
+                })
+            })?;
+            let mut out = Vec::new();
+            for r in rows {
+                out.push(r?);
+            }
+            Ok(out)
         })
     }
 }

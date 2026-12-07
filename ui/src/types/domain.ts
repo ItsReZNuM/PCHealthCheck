@@ -264,3 +264,77 @@ export interface CreateSessionRequest {
   customer_name: string | null;
   advertised_spec: AdvertisedSpec | null;
 }
+
+export interface ModuleDescriptor {
+  id: string;
+  title: string;
+  category: string;
+  purpose: string;
+  limitations: string[];
+  requires_admin: boolean;
+  estimated_duration_secs: number;
+  implemented_phase: number;
+}
+
+export interface DiagnosticOutcome {
+  id: string;
+  module_id: string;
+  category: string;
+  target_key: string;
+  status: TestStatus;
+  severity: "INFO" | "LOW" | "MEDIUM" | "HIGH" | "CRITICAL";
+  confidence: "LOW" | "MEDIUM" | "HIGH" | "DEFINITIVE";
+  summary: string;
+  details: Record<string, unknown>;
+  limitations: string[];
+  executed_at: string;
+  duration_ms: number;
+}
+
+export interface TemperatureSample {
+  sampled_at: string;
+  sensor_id: string;
+  sensor_label: string;
+  component: "CPU" | "GPU" | "STORAGE" | "BATTERY" | "BOARD";
+  value_celsius: number | null;
+  fan_rpm: number | null;
+  power_watts: number | null;
+  clock_mhz: number | null;
+  throttling_flags: string | null;
+}
+
+export interface LiveTelemetrySnapshot {
+  cpu: {
+    total_usage_pct: number | null;
+    current_clock_mhz: number | null;
+    max_clock_mhz: number | null;
+    perf_limit_pct: number | null;
+    acpi_temp_celsius: number | null;
+    note: string | null;
+  };
+  gpus: Array<{
+    adapter_index: number;
+    name: string;
+    vendor: string;
+    vram_total_mb: number | null;
+    vram_used_mb: number | null;
+    temp_celsius: number | null;
+    core_clock_mhz: number | null;
+    power_watts: number | null;
+    utilization_pct: number | null;
+    fan_speed_pct: number | null;
+    tdr_events_recent: number;
+    source: string;
+  }>;
+  battery: {
+    present: boolean;
+    ac_online: boolean | null;
+    charging: boolean | null;
+    voltage_mv: number | null;
+    rate_mw: number | null;
+    temperature_celsius: number | null;
+    design_capacity_mwh: number | null;
+    full_charge_capacity_mwh: number | null;
+    cycle_count: number | null;
+  };
+}

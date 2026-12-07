@@ -1,0 +1,12 @@
+[package]
+name = "pchc-elevated-probe"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+pchc-platform-windows = { path = "../pchc-platform-windows" }
+serde_json.workspace = true

@@ -1,0 +1,23 @@
+[package]
+name = "pchc-diagnostics"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+chrono.workspace = true
+core_affinity.workspace = true
+pchc-core = { path = "../pchc-core" }
+pchc-hal = { path = "../pchc-hal" }
+pollster.workspace = true
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+uuid.workspace = true
+wgpu.workspace = true

@@ -5,6 +5,7 @@
 //! Bootable Edition.
 
 pub mod branding;
+pub mod diagnostics;
 pub mod error;
 pub mod inventory;
 pub mod session;
@@ -12,6 +13,7 @@ pub mod status;
 pub mod workflow;
 
 pub use branding::AppIdentity;
+pub use diagnostics::*;
 pub use error::{CoreError, CoreResult};
 pub use inventory::*;
 pub use session::*;

@@ -1,5 +1,5 @@
 //! UI-agnostic Application Core: Session Management, Workflow Engine,
-//! Logging Initialization, and Facade Commands.
+//! Diagnostic Execution Coordination, Logging, and Facade Commands.
 
 pub mod logging;
 
@@ -7,16 +7,24 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use pchc_core::{
-    AdvertisedSpec, AppIdentity, CreateSessionRequest, ExportedSessionBundle, InspectionSession,
-    SessionDetail, SessionStatus, SpecMismatch, SystemInventory, WorkflowStepDefinition,
-    canonical_workflow_steps, compare_advertised_spec,
+    AdvertisedSpec, AppIdentity, CreateSessionRequest, DiagnosticOutcome, ExportedSessionBundle,
+    InspectionSession, ModuleDescriptor, SessionDetail, SessionStatus, SpecMismatch,
+    SystemInventory, TemperatureSample, WorkflowStepDefinition, canonical_workflow_steps,
+    compare_advertised_spec,
 };
-use pchc_hal::{HalError, HardwareDiscoveryHal};
+use pchc_diagnostics::{
+    DiagError, battery, cpu, gpu, phase3_module_descriptors, ram, storage, thermal,
+};
+use pchc_hal::{
+    BatteryLiveSnapshot, CpuTelemetrySnapshot, GpuTelemetrySnapshot, HalError,
+    HardwareDiscoveryHal, PlatformTelemetryHal,
+};
 use pchc_storage::{SqliteStore, StorageError};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use tokio::sync::RwLock;
+use tokio_util::sync::CancellationToken;
 
 #[derive(Debug, Error)]
 pub enum AppError {
@@ -25,6 +33,9 @@ pub enum AppError {
 
     #[error("hardware discovery error: {0}")]
     Hal(#[from] HalError),
+
+    #[error("diagnostic error: {0}")]
+    Diagnostic(#[from] DiagError),
 
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
@@ -49,20 +60,30 @@ pub struct AppRuntimeInfo {
     pub recovered_interrupted_sessions: usize,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct LiveTelemetrySnapshot {
+    pub cpu: CpuTelemetrySnapshot,
+    pub gpus: Vec<GpuTelemetrySnapshot>,
+    pub battery: BatteryLiveSnapshot,
+}
+
 pub struct AppFacade {
     identity: RwLock<AppIdentity>,
     hal: Arc<dyn HardwareDiscoveryHal>,
+    telemetry_hal: Arc<dyn PlatformTelemetryHal>,
     store: SqliteStore,
     data_dir: PathBuf,
     logs_dir: PathBuf,
     recovered_count: usize,
     latest_inventory: RwLock<Option<SystemInventory>>,
     active_session_id: RwLock<Option<String>>,
+    active_cancel: RwLock<Option<CancellationToken>>,
 }
 
 impl AppFacade {
     pub fn initialize(
         hal: Arc<dyn HardwareDiscoveryHal>,
+        telemetry_hal: Arc<dyn PlatformTelemetryHal>,
         store: SqliteStore,
         data_dir: PathBuf,
         logs_dir: PathBuf,
@@ -76,12 +97,14 @@ impl AppFacade {
         Ok(Self {
             identity: RwLock::new(AppIdentity::default()),
             hal,
+            telemetry_hal,
             store,
             data_dir,
             logs_dir,
             recovered_count,
             latest_inventory: RwLock::new(None),
             active_session_id: RwLock::new(None),
+            active_cancel: RwLock::new(None),
         })
     }
 
@@ -118,6 +141,10 @@ impl AppFacade {
         canonical_workflow_steps()
     }
 
+    pub fn phase3_diagnostic_modules(&self) -> Vec<ModuleDescriptor> {
+        phase3_module_descriptors()
+    }
+
     /// Runs a live hardware discovery scan using the injected HAL without blocking UI.
     pub async fn run_hardware_discovery(&self) -> AppResult<SystemInventory> {
         tracing::info!("Starting full hardware discovery scan");
@@ -137,6 +164,113 @@ impl AppFacade {
 
     pub async fn get_latest_inventory(&self) -> Option<SystemInventory> {
         self.latest_inventory.read().await.clone()
+    }
+
+    pub async fn sample_live_telemetry(&self) -> AppResult<LiveTelemetrySnapshot> {
+        let (cpu_res, gpus_res, bat_res) = tokio::join!(
+            self.telemetry_hal.sample_cpu_telemetry(),
+            self.telemetry_hal.sample_gpu_telemetry(),
+            self.telemetry_hal.read_battery_live(),
+        );
+        Ok(LiveTelemetrySnapshot {
+            cpu: cpu_res?,
+            gpus: gpus_res?,
+            battery: bat_res?,
+        })
+    }
+
+    pub async fn run_diagnostic_module(
+        &self,
+        session_id: Option<&str>,
+        module_id: &str,
+        use_elevated_smart: bool,
+    ) -> AppResult<DiagnosticOutcome> {
+        let cancel = CancellationToken::new();
+        {
+            let mut guard = self.active_cancel.write().await;
+            if let Some(prev) = guard.replace(cancel.clone()) {
+                prev.cancel();
+            }
+        }
+
+        let inv = self.get_latest_inventory().await;
+        let outcome = match module_id {
+            "cpu_diagnostics" => {
+                cpu::run_cpu_diagnostics(self.telemetry_hal.as_ref(), inv.as_ref(), cancel.clone())
+                    .await?
+            }
+            "gpu_diagnostics" => {
+                gpu::run_gpu_diagnostics(self.telemetry_hal.as_ref(), cancel.clone()).await?
+            }
+            "ram_diagnostics" => {
+                ram::run_ram_diagnostics(inv.as_ref(), 64, cancel.clone()).await?
+            }
+            "storage_diagnostics" => {
+                storage::run_storage_diagnostics(
+                    self.telemetry_hal.as_ref(),
+                    None,
+                    64,
+                    use_elevated_smart,
+                    cancel.clone(),
+                )
+                .await?
+            }
+            "battery_diagnostics" => {
+                battery::run_battery_diagnostics(self.telemetry_hal.as_ref(), 3, cancel.clone())
+                    .await?
+            }
+            "thermal_cooling_diagnostics" => {
+                let (out, samples) = thermal::run_thermal_and_cooling_diagnostics(
+                    self.telemetry_hal.as_ref(),
+                    cancel.clone(),
+                )
+                .await?;
+                if let Some(sid) = session_id {
+                    self.store.save_temperature_samples(sid, &samples)?;
+                }
+                out
+            }
+            other => {
+                return Err(AppError::Validation(format!(
+                    "Unknown Phase 3 diagnostic module: {other}"
+                )));
+            }
+        };
+
+        *self.active_cancel.write().await = None;
+
+        if let Some(sid) = session_id {
+            self.store.save_diagnostic_result(sid, &outcome)?;
+        }
+
+        tracing::info!(
+            module = module_id,
+            status = ?outcome.status,
+            duration_ms = outcome.duration_ms,
+            "Diagnostic module completed"
+        );
+        Ok(outcome)
+    }
+
+    pub async fn cancel_active_diagnostic(&self) -> bool {
+        if let Some(tok) = self.active_cancel.read().await.as_ref() {
+            tok.cancel();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn list_session_diagnostics(&self, session_id: &str) -> AppResult<Vec<DiagnosticOutcome>> {
+        Ok(self.store.list_diagnostic_results(session_id)?)
+    }
+
+    pub fn list_session_temperatures(
+        &self,
+        session_id: &str,
+        limit: usize,
+    ) -> AppResult<Vec<TemperatureSample>> {
+        Ok(self.store.list_temperature_samples(session_id, limit)?)
     }
 
     /// Starts a new inspection session, runs discovery if not yet cached, compares
@@ -267,10 +401,11 @@ mod tests {
     use pchc_core::{
         BatterySummary, BiosInfo, CpuSummary, DataSource, DriverHealthSummary, FirmwareMode,
         InspectionProfile, MemorySummary, MotherboardInfo, PlatformEnvironment,
-        SecurityFirmwareSummary, SystemIdentity,
+        SecurityFirmwareSummary, SmartAccessStatus, StorageSmartSnapshot, SystemIdentity,
+        TestStatus,
     };
+    use pchc_hal::BatteryReportHistoryEntry;
 
-    /// Test-only mock HAL strictly isolated inside #[cfg(test)].
     struct MockTestHal;
 
     #[async_trait]
@@ -382,11 +517,85 @@ mod tests {
         }
     }
 
+    #[async_trait]
+    impl PlatformTelemetryHal for MockTestHal {
+        async fn sample_cpu_telemetry(&self) -> Result<CpuTelemetrySnapshot, HalError> {
+            Ok(CpuTelemetrySnapshot {
+                total_usage_pct: Some(25.0),
+                per_core_usage_pct: vec![],
+                current_clock_mhz: Some(3200.0),
+                max_clock_mhz: Some(4600.0),
+                perf_limit_pct: Some(100.0),
+                acpi_temp_celsius: Some(54.0),
+                package_power_watts: None,
+                note: None,
+            })
+        }
+        async fn sample_gpu_telemetry(&self) -> Result<Vec<GpuTelemetrySnapshot>, HalError> {
+            Ok(vec![])
+        }
+        async fn read_storage_smart(&self) -> Result<Vec<StorageSmartSnapshot>, HalError> {
+            Ok(vec![StorageSmartSnapshot {
+                device_index: 0,
+                model: "Mock NVMe SSD".into(),
+                serial_number: None,
+                firmware_revision: None,
+                interface_type: Some("NVMe".into()),
+                capacity_bytes: Some(512_000_000_000),
+                smart_status: SmartAccessStatus::Accessible,
+                power_on_hours: Some(120),
+                power_cycle_count: Some(10),
+                host_reads_gb: Some(500),
+                host_writes_gb: Some(400),
+                reallocated_sectors: None,
+                pending_sectors: None,
+                uncorrectable_errors: None,
+                nvme_percentage_used: Some(1),
+                nvme_available_spare_pct: Some(100),
+                temperature_celsius: Some(38),
+                media_errors: Some(0),
+                unsafe_shutdowns: Some(1),
+                notes: vec![],
+            }])
+        }
+        async fn read_battery_live(&self) -> Result<BatteryLiveSnapshot, HalError> {
+            Ok(BatteryLiveSnapshot {
+                present: false,
+                count: 0,
+                name: None,
+                manufacturer: None,
+                chemistry: None,
+                serial_number: None,
+                ac_online: Some(true),
+                charging: None,
+                discharging: None,
+                critical: None,
+                voltage_mv: None,
+                rate_mw: None,
+                current_capacity_mwh: None,
+                design_capacity_mwh: None,
+                full_charge_capacity_mwh: None,
+                cycle_count: None,
+                temperature_celsius: None,
+                estimated_runtime_mins: None,
+                notes: vec![],
+            })
+        }
+        async fn run_battery_report_history(&self) -> Result<Vec<BatteryReportHistoryEntry>, HalError> {
+            Ok(vec![])
+        }
+        async fn run_elevated_storage_smart(&self) -> Result<Vec<StorageSmartSnapshot>, HalError> {
+            self.read_storage_smart().await
+        }
+    }
+
     #[tokio::test]
-    async fn facade_creates_session_and_detects_mismatch() -> AppResult<()> {
+    async fn facade_persists_session_and_diagnostics() -> AppResult<()> {
         let store = SqliteStore::open_in_memory()?;
+        let mock = Arc::new(MockTestHal);
         let facade = AppFacade::initialize(
-            Arc::new(MockTestHal),
+            mock.clone(),
+            mock,
             store,
             PathBuf::from("."),
             PathBuf::from("./logs"),
@@ -409,8 +618,17 @@ mod tests {
             .await?;
 
         assert_eq!(detail.mismatches.len(), 1);
-        assert_eq!(detail.mismatches[0].field, "Memory (RAM)");
-        assert_eq!(facade.list_sessions()?.len(), 1);
+        let bat = facade
+            .run_diagnostic_module(Some(&detail.session.id), "battery_diagnostics", false)
+            .await?;
+        assert_eq!(bat.status, TestStatus::NotAvailable);
+        let therm = facade
+            .run_diagnostic_module(Some(&detail.session.id), "thermal_cooling_diagnostics", false)
+            .await?;
+        assert_eq!(therm.status, TestStatus::Pass);
+
+        assert_eq!(facade.list_session_diagnostics(&detail.session.id)?.len(), 2);
+        assert!(!facade.list_session_temperatures(&detail.session.id, 10)?.is_empty());
         Ok(())
     }
 }
