@@ -25,28 +25,23 @@ The core diagnostic, scoring, persistence, and reporting crates are strictly dec
 - `crates/pchc-storage` — Local SQLite repository (WAL mode), migrations, crash recovery, and backups.
 - `crates/pchc-app-core` — Session management, rotating logging, evidence hashing, and application facade.
 - `crates/pchc-platform-windows` — Windows 10/11 user-mode HAL implementation.
-- `crates/pchc-elevated-probe` — Minimal UAC-elevated helper for raw SATA/NVMe SMART IOCTLs.
-- `apps/pchc-desktop` & `ui/` — Tauri 2 desktop host and dark-theme TypeScript UI with bundled Inter font.
+- `crates/pchc-elevated-probe` — Minimal UAC-elevated helper for raw SATA/NVMe SMART IOCTLs (also embedded as a self-elevation mode inside `PCHealthCheck.exe`).
+- `apps/pchc-native` — **Primary single-file standalone native Windows desktop application** (`PCHealthCheck.exe`) built with `egui` / `eframe` and static CRT (`+crt-static`), requiring zero WebView2, browser, or runtime prerequisites.
+- `apps/pchc-desktop` & `ui/` — Optional Tauri 2 + TypeScript UI shell over the same `AppFacade`.
 
 ## Prerequisites & Build
 
 - Rust Stable (`x86_64-pc-windows-msvc`)
-- Node.js 20+ and npm
-- Visual Studio 2022 C++ Build Tools & Windows WebView2 Runtime
+- Visual Studio 2022 C++ Build Tools (for static MSVC linking)
+- *(Optional, for the `pchc-desktop` Tauri UI only)* Node.js 20+ and npm
 
 ```powershell
-# Frontend dependencies, unit test, and production bundle
-npm --prefix ui install
-npm --prefix ui run test
-npm --prefix ui run build
-
-# Backend checks, workspace tests, and desktop build
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-cargo build -p pchc-desktop -p pchc-elevated-probe
-
-# Build release binaries and Portable Windows x64 ZIP package under dist/
+# Build the standalone single-file native Windows app (`dist\PCHealthCheck.exe`) and portable ZIP
 powershell -ExecutionPolicy Bypass -File .\scripts\package-release.ps1
+
+# Run full lints & workspace tests
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test -p pchc-native -p pchc-platform-windows -p pchc-app-core -p pchc-core -p pchc-scoring -p pchc-report -p pchc-stress -p pchc-diagnostics -p pchc-storage
 ```
 
 ## Screenshots

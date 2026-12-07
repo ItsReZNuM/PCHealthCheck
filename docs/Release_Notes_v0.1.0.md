@@ -11,9 +11,9 @@ First complete v0.1.0 implementation covering Phases 1 through 8 on Windows 10 a
 - **Consent-Gated Stress & Benchmark Engine**: Configurable load profiles, mutual-exclusion conflict locks, 500 ms thermal cutoff watchdog, sleep/suspend gap filtering, and optional `winit`+`wgpu` 3D viewport.
 - **Firmware, Security, OS Logs & Refurbishment Assessment**: Read-only audit of UEFI, Secure Boot, TPM, Virtualization, Defender, Firewall, BitLocker, PnP `CM_PROB_*` errors, Event Logs (`Kernel-Power 41`, `BugCheck 1001`, `WHEA`, `Disk`), 17-item physical defect grading with SHA-256 photo vault, and evidence-backed refurbishment history notes.
 - **Transparent Scoring & Offline Reporting**: Configurable 12-category scoring with dynamic weight normalization, 8 indices, critical failure non-masking guard, and local PDF, HTML, JSON, and CSV export with optional serial/PII redaction.
-- **Packaging & Documentation**: Portable x64 Windows packaging script (`scripts/package-release.ps1`) with SHA-256 checksums, Tauri NSIS/MSI bundle configuration, User Guide, Troubleshooting Guide, and Bootable Edition Porting Guide.
+- **Packaging & Documentation**: True single-file standalone native Windows executable (`dist/PCHealthCheck.exe` via `apps/pchc-native` + `egui`/`eframe` + static MSVC CRT `+crt-static` + self-elevating SMART probe), portable ZIP packaging script (`scripts/package-release.ps1`) with SHA-256 checksums, User Guide, Troubleshooting Guide, and Bootable Edition Porting Guide.
 
 ## Security & Code Signing Notes
-- Desktop CSP enforces strict offline isolation (`connect-src 'none'`).
+- Pure native Win32/OpenGL desktop UI with zero embedded browser or `localhost` server (`connect-src 'none'` also enforced on the optional Tauri shell).
 - Clippy workspace lints deny `unwrap_used`, `expect_used`, and `panic` across production crates.
-- Before public distribution to third-party customer machines, sign `pchc-desktop.exe`, `pchc-elevated-probe.exe`, and installer outputs with an Authenticode code-signing certificate so SmartScreen/UAC prompts display your verified publisher identity.
+- Before public distribution to third-party customer machines, sign `PCHealthCheck.exe` with an Authenticode code-signing certificate so SmartScreen/UAC prompts display your verified publisher identity.

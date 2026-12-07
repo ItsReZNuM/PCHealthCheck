@@ -5,14 +5,14 @@ PC Health & Refurb Inspector is an offline-first Windows 10 / Windows 11 desktop
 
 ## 2. Deployment Modes
 
-### Portable Edition (Recommended for Bench & Field Technicians)
-1. Extract `PCHealthCheck-v0.1.0-windows-x64-portable.zip` to a writable folder or USB technician drive.
-2. Keep `pchc-desktop.exe` and `pchc-elevated-probe.exe` in the same directory.
-3. Launch `pchc-desktop.exe`.
+### Single-File Standalone Portable Edition (Recommended for Clean / Bare Windows 10 & 11)
+1. Copy `PCHealthCheck.exe` anywhere on your PC or USB technician flash drive (zero installation, zero WebView2, zero VC++ Redistributable, zero companion files needed).
+2. Double-click `PCHealthCheck.exe`.
+3. A `pchc_data/` directory is automatically created next to `PCHealthCheck.exe` (or under `%LOCALAPPDATA%\PCHealthCheck` if launched from a read-only folder) for local SQLite WAL databases, logs, evidence photos, and generated reports.
+4. Elevated SMART probing works out of the box from the same executable via self-relaunch (`--elevated-smart-probe`) when UAC is approved.
 
-### Windows Installer (NSIS / MSI)
-- Built from `apps/pchc-desktop/src-tauri` using `cargo tauri build --bundles nsis,msi` when NSIS and WiX Toolset are installed.
-- Uses per-machine installation (`installMode: perMachine`).
+### Optional Tauri Desktop Installer (`apps/pchc-desktop`)
+- Built using `scripts\package-release.ps1 -BuildTauriInstallers` when `cargo-tauri`, NSIS, and WiX Toolset are installed.
 
 ### Offline & Privacy Guarantees
 - **Zero Telemetry:** Enforced by Tauri CSP (`connect-src 'none'`). The application never phones home, uploads hardware serials, or checks remote servers.
