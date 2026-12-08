@@ -1,14 +1,16 @@
 use std::sync::Arc;
+use std::time::Duration;
 
-use eframe::egui::{self, Color32, Key, RichText};
+use eframe::egui::{self, Color32, CornerRadius, FontId, Key, RichText, Stroke, Vec2};
 use pchc_core::{
     AudioTestMode, ConfidenceLevel, InspectionCategory, Severity, TestStatus,
 };
+use pchc_platform_windows::poll_pressed_virtual_keys;
 
 use crate::state::{BackendMsg, NativeAppState};
 use crate::theme::{
-    ACCENT, FAIL_COLOR, PASS_COLOR, TEXT_SECONDARY, WARN_COLOR, badge, card_frame, muted_label,
-    section_heading,
+    ACCENT, BG_ELEVATED, BORDER_SUBTLE, FAIL_COLOR, PASS_COLOR, TEXT_PRIMARY, TEXT_SECONDARY,
+    WARN_COLOR, animated_progress_bar, badge, card_frame, muted_label, section_heading,
 };
 
 const DISPLAY_PATTERNS: [(&str, Color32); 6] = [
@@ -172,30 +174,232 @@ pub fn render_display_tab(ui: &mut egui::Ui, ctx: &egui::Context, app: &mut Nati
     });
 }
 
-pub fn render_input_tab(ui: &mut egui::Ui, ctx: &egui::Context, app: &mut NativeAppState) {
-    // Track live keyboard & mouse input inside native event loop
-    ctx.input(|i| {
-        for ev in &i.events {
-            if let egui::Event::Key {
-                key,
-                pressed: true,
-                ..
-            } = ev
-            {
-                let name = format!("{key:?}");
-                app.last_key_pressed = name.clone();
-                app.pressed_keys.insert(name);
+#[derive(Clone, Copy)]
+struct KeyCapDef {
+    label: &'static str,
+    vk: u16,
+    width_u: f32,
+}
+
+const fn kc(label: &'static str, vk: u16, width_u: f32) -> KeyCapDef {
+    KeyCapDef { label, vk, width_u }
+}
+
+const KEYBOARD_MAIN_ROWS: &[&[KeyCapDef]] = &[
+    // Function Row
+    &[
+        kc("Esc", 0x1B, 1.2),
+        kc("F1", 0x70, 1.0),
+        kc("F2", 0x71, 1.0),
+        kc("F3", 0x72, 1.0),
+        kc("F4", 0x73, 1.0),
+        kc("F5", 0x74, 1.0),
+        kc("F6", 0x75, 1.0),
+        kc("F7", 0x76, 1.0),
+        kc("F8", 0x77, 1.0),
+        kc("F9", 0x78, 1.0),
+        kc("F10", 0x79, 1.0),
+        kc("F11", 0x7A, 1.0),
+        kc("F12", 0x7B, 1.0),
+        kc("PrtSc", 0x2C, 1.2),
+    ],
+    // Number Row
+    &[
+        kc("`", 0xC0, 1.0),
+        kc("1", 0x31, 1.0),
+        kc("2", 0x32, 1.0),
+        kc("3", 0x33, 1.0),
+        kc("4", 0x34, 1.0),
+        kc("5", 0x35, 1.0),
+        kc("6", 0x36, 1.0),
+        kc("7", 0x37, 1.0),
+        kc("8", 0x38, 1.0),
+        kc("9", 0x39, 1.0),
+        kc("0", 0x30, 1.0),
+        kc("-", 0xBD, 1.0),
+        kc("=", 0xBB, 1.0),
+        kc("Backspace", 0x08, 2.0),
+    ],
+    // QWERTY Row
+    &[
+        kc("Tab", 0x09, 1.5),
+        kc("Q", 0x51, 1.0),
+        kc("W", 0x57, 1.0),
+        kc("E", 0x45, 1.0),
+        kc("R", 0x52, 1.0),
+        kc("T", 0x54, 1.0),
+        kc("Y", 0x59, 1.0),
+        kc("U", 0x55, 1.0),
+        kc("I", 0x49, 1.0),
+        kc("O", 0x4F, 1.0),
+        kc("P", 0x50, 1.0),
+        kc("[", 0xDB, 1.0),
+        kc("]", 0xDD, 1.0),
+        kc("\\", 0xDC, 1.5),
+    ],
+    // Home Row
+    &[
+        kc("Caps", 0x14, 1.75),
+        kc("A", 0x41, 1.0),
+        kc("S", 0x53, 1.0),
+        kc("D", 0x44, 1.0),
+        kc("F", 0x46, 1.0),
+        kc("G", 0x47, 1.0),
+        kc("H", 0x48, 1.0),
+        kc("J", 0x4A, 1.0),
+        kc("K", 0x4B, 1.0),
+        kc("L", 0x4C, 1.0),
+        kc(";", 0xBA, 1.0),
+        kc("'", 0xDE, 1.0),
+        kc("Enter", 0x0D, 2.25),
+    ],
+    // Shift Row
+    &[
+        kc("L-Shift", 0xA0, 2.25),
+        kc("Z", 0x5A, 1.0),
+        kc("X", 0x58, 1.0),
+        kc("C", 0x43, 1.0),
+        kc("V", 0x56, 1.0),
+        kc("B", 0x42, 1.0),
+        kc("N", 0x4E, 1.0),
+        kc("M", 0x4D, 1.0),
+        kc(",", 0xBC, 1.0),
+        kc(".", 0xBE, 1.0),
+        kc("/", 0xBF, 1.0),
+        kc("R-Shift", 0xA1, 2.75),
+    ],
+    // Bottom Row
+    &[
+        kc("L-Ctrl", 0xA2, 1.3),
+        kc("Win", 0x5B, 1.25),
+        kc("L-Alt", 0xA4, 1.25),
+        kc("Space", 0x20, 6.2),
+        kc("R-Alt", 0xA5, 1.25),
+        kc("Menu", 0x5D, 1.25),
+        kc("R-Ctrl", 0xA3, 1.5),
+    ],
+];
+
+const KEYBOARD_NAV_ROWS: &[&[KeyCapDef]] = &[
+    &[kc("Ins", 0x2D, 1.0), kc("Home", 0x24, 1.0), kc("PgUp", 0x21, 1.0)],
+    &[kc("Del", 0x2E, 1.0), kc("End", 0x23, 1.0), kc("PgDn", 0x22, 1.0)],
+];
+
+const KEYBOARD_NUMPAD_ROWS: &[&[KeyCapDef]] = &[
+    &[kc("Num", 0x90, 1.0), kc("/", 0x6F, 1.0), kc("*", 0x6A, 1.0), kc("-", 0x6D, 1.0)],
+    &[kc("7", 0x67, 1.0), kc("8", 0x68, 1.0), kc("9", 0x69, 1.0), kc("+", 0x6B, 1.0)],
+    &[kc("4", 0x64, 1.0), kc("5", 0x65, 1.0), kc("6", 0x66, 1.0)],
+    &[kc("1", 0x61, 1.0), kc("2", 0x62, 1.0), kc("3", 0x63, 1.0)],
+    &[kc("0", 0x60, 2.1), kc(".", 0x6E, 1.0)],
+];
+
+fn all_tracked_vkeys(include_numpad: bool) -> Vec<u16> {
+    let mut vks = Vec::with_capacity(110);
+    for row in KEYBOARD_MAIN_ROWS {
+        for k in *row {
+            vks.push(k.vk);
+        }
+    }
+    for row in KEYBOARD_NAV_ROWS {
+        for k in *row {
+            vks.push(k.vk);
+        }
+    }
+    vks.extend([0x26, 0x25, 0x28, 0x27]); // Up, Left, Down, Right
+    if include_numpad {
+        for row in KEYBOARD_NUMPAD_ROWS {
+            for k in *row {
+                vks.push(k.vk);
             }
         }
-        if i.pointer.any_pressed() {
-            app.mouse_clicks += 1;
+    }
+    vks
+}
+
+fn draw_keycap(ui: &mut egui::Ui, key: KeyCapDef, unit_w: f32, key_h: f32, active: bool, tested: bool) {
+    let w = key.width_u * unit_w + (key.width_u - 1.0).max(0.0) * 5.0;
+    let (rect, _resp) = ui.allocate_exact_size(Vec2::new(w, key_h), egui::Sense::hover());
+
+    let tested_t = ui.ctx().animate_bool_responsive(
+        ui.make_persistent_id(("vk_tested", key.vk)),
+        tested,
+    );
+    let active_t = ui.ctx().animate_bool_responsive(
+        ui.make_persistent_id(("vk_active", key.vk)),
+        active,
+    );
+
+    let (fill, border, text_col) = if active_t > 0.2 {
+        (
+            Color32::from_rgba_unmultiplied(ACCENT.r(), ACCENT.g(), ACCENT.b(), 145),
+            ACCENT,
+            Color32::WHITE,
+        )
+    } else if tested_t > 0.1 {
+        (
+            Color32::from_rgba_unmultiplied(PASS_COLOR.r(), PASS_COLOR.g(), PASS_COLOR.b(), (95.0 * tested_t) as u8),
+            PASS_COLOR,
+            Color32::from_rgb(209, 250, 229),
+        )
+    } else {
+        (BG_ELEVATED, BORDER_SUBTLE, TEXT_SECONDARY)
+    };
+
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(7),
+        fill,
+        Stroke::new(if active || tested { 1.4 } else { 1.0 }, border),
+        egui::StrokeKind::Inside,
+    );
+
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        key.label,
+        FontId::proportional(if key.label.len() > 4 { 11.0 } else { 12.5 }),
+        text_col,
+    );
+}
+
+pub fn render_input_tab(ui: &mut egui::Ui, ctx: &egui::Context, app: &mut NativeAppState) {
+    let tracked_vks = all_tracked_vkeys(app.show_numpad);
+    let window_focused = ctx.input(|i| i.focused);
+
+    if window_focused {
+        let down_now = poll_pressed_virtual_keys(&tracked_vks);
+        app.active_vkeys.clear();
+        for vk in down_now {
+            app.active_vkeys.insert(vk);
+            app.tested_vkeys.insert(vk);
         }
-        app.scroll_delta_total += i.smooth_scroll_delta.y.abs();
-    });
+        ctx.input(|i| {
+            if i.pointer.button_down(egui::PointerButton::Primary) {
+                app.mouse_left_ok = true;
+            }
+            if i.pointer.button_down(egui::PointerButton::Secondary) {
+                app.mouse_right_ok = true;
+            }
+            if i.pointer.button_down(egui::PointerButton::Middle) {
+                app.mouse_middle_ok = true;
+            }
+            app.scroll_delta_total += i.smooth_scroll_delta.y.abs();
+        });
+        // Keep polling at ~40 Hz while keyboard test view is open & focused
+        ctx.request_repaint_after(Duration::from_millis(25));
+    } else {
+        app.active_vkeys.clear();
+    }
+
+    let tested_count = tracked_vks
+        .iter()
+        .filter(|vk| app.tested_vkeys.contains(vk))
+        .count();
+    let total_count = tracked_vks.len().max(1);
 
     card_frame().show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
-            section_heading(ui, "Keyboard, Precision Touchpad & Mouse Test");
+            section_heading(ui, "Visual On-Screen Keyboard & Input Test");
             if ui.button("Probe Input Hardware").clicked() {
                 let facade = Arc::clone(&app.facade);
                 let tx = app.tx.clone();
@@ -210,10 +414,13 @@ pub fn render_input_tab(ui: &mut egui::Ui, ctx: &egui::Context, app: &mut Native
                     }
                 });
             }
-            if ui.button("Reset Key Counter").clicked() {
-                app.pressed_keys.clear();
-                app.last_key_pressed.clear();
-                app.mouse_clicks = 0;
+            ui.checkbox(&mut app.show_numpad, "Show Numpad");
+            if ui.button("Reset Keyboard & Mouse").clicked() {
+                app.tested_vkeys.clear();
+                app.active_vkeys.clear();
+                app.mouse_left_ok = false;
+                app.mouse_right_ok = false;
+                app.mouse_middle_ok = false;
                 app.scroll_delta_total = 0.0;
             }
         });
@@ -229,30 +436,161 @@ pub fn render_input_tab(ui: &mut egui::Ui, ctx: &egui::Context, app: &mut Native
         }
 
         ui.add_space(6.0);
-        ui.label(
-            RichText::new(format!(
-                "Type any keys now to verify switches & rollover · Unique Keys Pressed: {} · Last Key: {} · Pointer Clicks: {} · Scroll Travel: {:.0}",
-                app.pressed_keys.len(),
-                if app.last_key_pressed.is_empty() { "None" } else { &app.last_key_pressed },
-                app.mouse_clicks,
-                app.scroll_delta_total
-            ))
-            .color(ACCENT),
-        );
         ui.horizontal_wrapped(|ui| {
-            for k in &app.pressed_keys {
-                badge(ui, k, PASS_COLOR);
-            }
+            badge(ui, "Untested", TEXT_SECONDARY);
+            badge(ui, "Currently Pressed", ACCENT);
+            badge(ui, "Verified OK (Green)", PASS_COLOR);
+            ui.label(
+                RichText::new(format!(
+                    "Active simultaneously (NKRO): {} key(s)",
+                    app.active_vkeys.len()
+                ))
+                .size(12.5)
+                .color(TEXT_PRIMARY),
+            );
+        });
+        ui.add_space(6.0);
+        animated_progress_bar(
+            ui,
+            "kb_coverage_bar",
+            tested_count as f32 / total_count as f32,
+            &format!("Verified Keys: {tested_count} / {total_count}"),
+        );
+
+        ui.add_space(12.0);
+        // On-Screen Physical Keyboard Container
+        egui::ScrollArea::horizontal().show(ui, |ui| {
+            egui::Frame::new()
+                .fill(Color32::from_rgb(10, 15, 27))
+                .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                .corner_radius(CornerRadius::same(12))
+                .inner_margin(egui::Margin::same(14))
+                .show(ui, |ui| {
+                let unit_w = 42.0;
+                let key_h = 38.0;
+
+                ui.horizontal_top(|ui| {
+                    // Main ANSI 60%/75% block
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(5.0, 6.0);
+                        for row in KEYBOARD_MAIN_ROWS {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 5.0;
+                                for &k in *row {
+                                    let active = app.active_vkeys.contains(&k.vk);
+                                    let tested = app.tested_vkeys.contains(&k.vk);
+                                    draw_keycap(ui, k, unit_w, key_h, active, tested);
+                                }
+                            });
+                        }
+                    });
+
+                    ui.add_space(14.0);
+
+                    // Navigation & Arrow Cluster
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(5.0, 6.0);
+                        // Spacer aligning with Function row
+                        ui.add_space(key_h + 6.0);
+                        for row in KEYBOARD_NAV_ROWS {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 5.0;
+                                for &k in *row {
+                                    let active = app.active_vkeys.contains(&k.vk);
+                                    let tested = app.tested_vkeys.contains(&k.vk);
+                                    draw_keycap(ui, k, unit_w, key_h, active, tested);
+                                }
+                            });
+                        }
+                        // Spacer before Arrow keys
+                        ui.add_space(key_h + 6.0);
+                        // Up arrow centered
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 5.0;
+                            ui.add_space(unit_w + 5.0);
+                            let up = kc("Up", 0x26, 1.0);
+                            draw_keycap(
+                                ui,
+                                up,
+                                unit_w,
+                                key_h,
+                                app.active_vkeys.contains(&up.vk),
+                                app.tested_vkeys.contains(&up.vk),
+                            );
+                        });
+                        // Left / Down / Right
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 5.0;
+                            for k in [kc("Left", 0x25, 1.0), kc("Down", 0x28, 1.0), kc("Right", 0x27, 1.0)] {
+                                draw_keycap(
+                                    ui,
+                                    k,
+                                    unit_w,
+                                    key_h,
+                                    app.active_vkeys.contains(&k.vk),
+                                    app.tested_vkeys.contains(&k.vk),
+                                );
+                            }
+                        });
+                    });
+
+                    // Optional Numpad block
+                    if app.show_numpad {
+                        ui.add_space(14.0);
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(5.0, 6.0);
+                            ui.add_space(key_h + 6.0);
+                            for row in KEYBOARD_NUMPAD_ROWS {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 5.0;
+                                    for &k in *row {
+                                        let active = app.active_vkeys.contains(&k.vk);
+                                        let tested = app.tested_vkeys.contains(&k.vk);
+                                        draw_keycap(ui, k, unit_w, key_h, active, tested);
+                                    }
+                                });
+                            }
+                        });
+                    }
+                });
+            });
         });
 
-        ui.add_space(6.0);
+        ui.add_space(10.0);
+        // Mouse & Touchpad Button Indicators
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Mouse & Touchpad Check:").strong());
+            badge(
+                ui,
+                if app.mouse_left_ok { "Left Click: OK" } else { "Left Click: Untested" },
+                if app.mouse_left_ok { PASS_COLOR } else { TEXT_SECONDARY },
+            );
+            badge(
+                ui,
+                if app.mouse_right_ok { "Right Click: OK" } else { "Right Click: Untested" },
+                if app.mouse_right_ok { PASS_COLOR } else { TEXT_SECONDARY },
+            );
+            badge(
+                ui,
+                if app.mouse_middle_ok { "Middle Click: OK" } else { "Middle Click: Untested" },
+                if app.mouse_middle_ok { PASS_COLOR } else { TEXT_SECONDARY },
+            );
+            let scroll_ok = app.scroll_delta_total > 10.0;
+            badge(
+                ui,
+                &format!("Scroll: {}", if scroll_ok { "OK" } else { "Scroll here" }),
+                if scroll_ok { PASS_COLOR } else { TEXT_SECONDARY },
+            );
+        });
+
+        ui.add_space(8.0);
         record_buttons(
             ui,
             app,
             "keyboard_touchpad_interactive",
             InspectionCategory::KeyboardTouchpad,
             "keyboard_mouse",
-            &format!("{} unique keys verified", app.pressed_keys.len()),
+            &format!("{tested_count}/{total_count} keyboard keys verified"),
         );
     });
 }

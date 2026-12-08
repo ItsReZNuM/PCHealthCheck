@@ -363,6 +363,21 @@ fn discover_blocking() -> Result<SystemInventory, HalError> {
     })
 }
 
+/// Polls physical key states via Win32 `GetAsyncKeyState` for the given virtual-key (`VK_*`) codes.
+/// Works independently of active input language (e.g. English or Persian keyboard layouts).
+pub fn poll_pressed_virtual_keys(vkeys: &[u16]) -> Vec<u16> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    vkeys
+        .iter()
+        .copied()
+        .filter(|&vk| {
+            // SAFETY: GetAsyncKeyState is a safe read-only Win32 user32 query taking a VK code.
+            let state = unsafe { GetAsyncKeyState(i32::from(vk)) };
+            (state as u16 & 0x8000) != 0
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
