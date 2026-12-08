@@ -11,10 +11,9 @@ use pchc_core::{
 
 use crate::state::{BackendMsg, NativeAppState};
 use crate::theme::{
-    ACCENT, FAIL_COLOR, PASS_COLOR, TEXT_SECONDARY, WARN_COLOR, badge, banner_frame, card_frame,
-    muted_label, section_heading, severity_color, status_color,
+    ACCENT, FAIL_COLOR, PASS_COLOR, TEXT_SECONDARY, WARN_COLOR, animated_progress_bar, badge,
+    banner_frame, card_frame, muted_label, section_heading, severity_color, status_color,
 };
-use crate::views_core::opt_trim;
 
 pub fn render_outcomes_table(ui: &mut egui::Ui, diagnostics: &[DiagnosticOutcome]) {
     card_frame().show(ui, |ui| {
@@ -199,16 +198,28 @@ pub fn render_stress_and_benchmarking(
         });
 
         if let Some(ref prog) = app.stress_progress {
-            ui.add_space(8.0);
-            ui.add(egui::ProgressBar::new((prog.progress_pct / 100.0).clamp(0.0, 1.0)).show_percentage());
+            ui.add_space(10.0);
+            animated_progress_bar(
+                ui,
+                "stress_progress_bar",
+                (prog.progress_pct / 100.0).clamp(0.0, 1.0),
+                &format!(
+                    "Elapsed: {:.1}s / {}s · {}",
+                    prog.elapsed_secs, prog.total_secs, prog.operations_metric
+                ),
+            );
+            ui.add_space(4.0);
             ui.label(format!(
-                "Elapsed: {:.1}s / {}s · CPU Temp: {:?} C · GPU Temp: {:?} C · Clock: {:?} MHz · {}",
-                prog.elapsed_secs,
-                prog.total_secs,
-                prog.latest_cpu_temp_c,
-                prog.latest_gpu_temp_c,
-                prog.latest_clock_mhz,
-                prog.operations_metric
+                "Live Telemetry -> CPU Temp: {} · GPU Temp: {} · CPU Clock: {}",
+                prog.latest_cpu_temp_c
+                    .map(|t| format!("{t:.1} C"))
+                    .unwrap_or_else(|| "N/A".into()),
+                prog.latest_gpu_temp_c
+                    .map(|t| format!("{t:.1} C"))
+                    .unwrap_or_else(|| "N/A".into()),
+                prog.latest_clock_mhz
+                    .map(|c| format!("{c:.0} MHz"))
+                    .unwrap_or_else(|| "N/A".into()),
             ));
             if let Some(ref w) = prog.warning_or_abort {
                 ui.label(RichText::new(w).color(WARN_COLOR).strong());
@@ -218,11 +229,29 @@ pub fn render_stress_and_benchmarking(
 
     ui.add_space(8.0);
     card_frame().show(ui, |ui| {
-        section_heading(ui, &format!("Saved Benchmark & Stress Runs ({})", app.benchmarks.len()));
+        section_heading(
+            ui,
+            &format!("Stress Results & CPU/GPU Performance Assessment ({})", app.benchmarks.len()),
+        );
+        if app.benchmarks.is_empty() {
+            muted_label(ui, "No stress or benchmark runs completed yet. Authorize and launch above to measure sustained CPU/GPU performance and thermals.");
+        }
         for b in &app.benchmarks {
+            if let Some(ref verdict) = b.reference_comparison {
+                banner_frame(if b.aborted_reason.is_some() { WARN_COLOR } else { PASS_COLOR }).show(ui, |ui| {
+                    ui.label(
+                        RichText::new(format!("{} Assessment: {verdict}", b.test_name))
+                            .strong()
+                            .color(if b.aborted_reason.is_some() { WARN_COLOR } else { PASS_COLOR }),
+                    );
+                });
+            }
             ui.label(format!(
-                "• [{}] {} ({} ms) — {}",
-                b.engine_type, b.test_name, b.duration_ms, b.metrics
+                "• [{}] {} ({:.1} s) — {}",
+                b.engine_type,
+                b.test_name,
+                b.duration_ms as f64 / 1000.0,
+                b.metrics
             ));
             if let Some(ref ab) = b.aborted_reason {
                 ui.label(RichText::new(format!("  Aborted: {ab}")).color(WARN_COLOR));
@@ -272,10 +301,7 @@ pub fn render_physical_inspection(ui: &mut egui::Ui, app: &mut NativeAppState) {
                             }
                         }
                     });
-                if ui.text_edit_singleline(&mut updated.notes).lost_focus() {
-                    changed = true;
-                }
-                if (ui.button("Save").clicked() || changed)
+                if changed
                     && let Some(sid) = app.active_session_id()
                 {
                     let facade = Arc::clone(&app.facade);
@@ -405,41 +431,13 @@ pub fn render_hardware_history(ui: &mut egui::Ui, app: &mut NativeAppState) {
 
     ui.add_space(8.0);
     card_frame().show(ui, |ui| {
-        section_heading(ui, "Refurbishment & History Findings + Repair Documentation");
+        section_heading(ui, "Automated Refurbishment & Hardware Correlation Findings");
+        if app.refurb_findings.is_empty() {
+            muted_label(ui, "No suspicious replacement or refurbishment anomalies flagged.");
+        }
         for f in &app.refurb_findings {
             ui.label(RichText::new(format!("• {} [{:?}]: {}", f.area, f.confidence, f.assessment)).strong());
             muted_label(ui, &f.technical_explanation);
-        }
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            ui.label("Add Repair Note:");
-            ui.text_edit_singleline(&mut app.new_repair_note);
-            if ui
-                .add_enabled(app.active_session.is_some(), egui::Button::new("Save Note"))
-                .clicked()
-                && let Some(sid) = app.active_session_id()
-            {
-                let facade = Arc::clone(&app.facade);
-                let tx = app.tx.clone();
-                let note = app.new_repair_note.clone();
-                app.new_repair_note.clear();
-                app.spawn_task(None, async move {
-                    match facade.add_repair_documentation_note(&sid, &note) {
-                        Ok(notes) => {
-                            let _ = tx.send(BackendMsg::RepairNotes(notes));
-                            if let Ok(f) = facade.assess_refurbishment_history(Some(&sid)).await {
-                                let _ = tx.send(BackendMsg::RefurbFindings(f));
-                            }
-                        }
-                        Err(e) => {
-                            let _ = tx.send(BackendMsg::Error(e.to_string()));
-                        }
-                    }
-                });
-            }
-        });
-        for n in &app.repair_notes {
-            muted_label(ui, &format!("  Note: {n}"));
         }
     });
 }
@@ -556,32 +554,6 @@ pub fn render_reports(ui: &mut egui::Ui, app: &mut NativeAppState) {
     ui.add_space(8.0);
     card_frame().show(ui, |ui| {
         section_heading(ui, "Export Offline Report");
-        egui::Grid::new("rep_meta_grid")
-            .num_columns(2)
-            .spacing([12.0, 6.0])
-            .show(ui, |ui| {
-                ui.label("Shop Name");
-                ui.text_edit_singleline(&mut app.rep_shop);
-                ui.end_row();
-                ui.label("Inspector Name");
-                ui.text_edit_singleline(&mut app.rep_inspector);
-                ui.end_row();
-                ui.label("Customer Name");
-                ui.text_edit_singleline(&mut app.rep_customer);
-                ui.end_row();
-                ui.label("Suggested Price");
-                ui.text_edit_singleline(&mut app.rep_price);
-                ui.end_row();
-                ui.label("Signature Text");
-                ui.text_edit_singleline(&mut app.rep_signature);
-                ui.end_row();
-                ui.label("Summary Notes");
-                ui.text_edit_multiline(&mut app.rep_summary);
-                ui.end_row();
-                ui.label("Recommendations (1 per line)");
-                ui.text_edit_multiline(&mut app.rep_recommendations);
-                ui.end_row();
-            });
         ui.checkbox(&mut app.rep_redact, "Redact sensitive serial numbers, MAC addresses, and Windows hostname");
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
@@ -598,22 +570,16 @@ pub fn render_reports(ui: &mut egui::Ui, app: &mut NativeAppState) {
                 {
                     let facade = Arc::clone(&app.facade);
                     let tx = app.tx.clone();
-                    let recs: Vec<String> = app
-                        .rep_recommendations
-                        .lines()
-                        .map(|l| l.trim().to_string())
-                        .filter(|l| !l.is_empty())
-                        .collect();
                     let req = GenerateReportRequest {
                         format: fmt,
                         redact_sensitive: app.rep_redact,
-                        shop_name: opt_trim(&app.rep_shop),
-                        inspector_name: opt_trim(&app.rep_inspector),
-                        customer_name: opt_trim(&app.rep_customer),
-                        suggested_price: opt_trim(&app.rep_price),
-                        summary_notes: opt_trim(&app.rep_summary),
-                        signature_text: opt_trim(&app.rep_signature),
-                        technical_recommendations: recs,
+                        shop_name: None,
+                        inspector_name: None,
+                        customer_name: None,
+                        suggested_price: None,
+                        summary_notes: None,
+                        signature_text: None,
+                        technical_recommendations: vec![],
                     };
                     app.busy_label = Some(format!("Generating {fmt:?} report..."));
                     app.spawn_task(None, async move {

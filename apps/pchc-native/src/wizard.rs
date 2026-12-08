@@ -9,8 +9,10 @@ use crate::theme::{
     animated_progress_bar, badge, banner_frame, card_frame, muted_label, primary_button,
     section_heading, status_color,
 };
-use crate::views_advanced::{render_hardware_history, render_physical_inspection, render_reports};
-use crate::views_core::opt_trim;
+use crate::views_advanced::{
+    render_hardware_history, render_physical_inspection, render_reports,
+    render_stress_and_benchmarking,
+};
 use crate::views_interactive::{
     render_audio_cam_tab, render_display_tab, render_input_tab, render_ports_net_tab,
 };
@@ -22,10 +24,10 @@ pub struct WizardStepDef {
     pub auto_module_id: Option<&'static str>,
 }
 
-pub const WIZARD_STEPS: [WizardStepDef; 14] = [
+pub const WIZARD_STEPS: [WizardStepDef; 15] = [
     WizardStepDef {
-        title: "1. System Overview & Session",
-        subtitle: "Verify initial hardware discovery & start guided session",
+        title: "1. System Overview",
+        subtitle: "Verify initial hardware discovery & start guided inspection",
         auto_module_id: None,
     },
     WizardStepDef {
@@ -65,7 +67,7 @@ pub const WIZARD_STEPS: [WizardStepDef; 14] = [
     },
     WizardStepDef {
         title: "9. Keyboard, Mouse & Touchpad",
-        subtitle: "Interactive key-press rollover, clicks & touchpad check",
+        subtitle: "Visual on-screen ANSI keyboard, rollover & mouse clicks",
         auto_module_id: None,
     },
     WizardStepDef {
@@ -84,13 +86,18 @@ pub const WIZARD_STEPS: [WizardStepDef; 14] = [
         auto_module_id: None,
     },
     WizardStepDef {
-        title: "13. Physical Condition & History",
-        subtitle: "17-item visual defect checklist & refurbishment notes",
+        title: "13. Physical Condition",
+        subtitle: "17-item visual defect grading checklist & photo vault",
         auto_module_id: None,
     },
     WizardStepDef {
-        title: "14. Final Score & Export",
-        subtitle: "Review 8 health indices, export PDF/HTML & unlock free mode",
+        title: "14. Heavy 3D CPU + GPU Stress",
+        subtitle: "AAA-game-level 3D PBR ray-marched GPU + all-core CPU load & assessment",
+        auto_module_id: None,
+    },
+    WizardStepDef {
+        title: "15. Final Score & Export",
+        subtitle: "Review 8 health indices, export report, restart or unlock free menu",
         auto_module_id: None,
     },
 ];
@@ -98,7 +105,6 @@ pub const WIZARD_STEPS: [WizardStepDef; 14] = [
 pub fn render_wizard_sidebar(ui: &mut egui::Ui, app: &NativeAppState) {
     let total = WIZARD_STEPS.len();
     let pct = (app.wizard_step as f32 + 1.0) / total as f32;
-    ui.label(RichText::new("Guided Linear Flow").size(12.5).strong().color(ACCENT));
     animated_progress_bar(
         ui,
         "wizard_sidebar_prog",
@@ -167,7 +173,7 @@ pub fn render_wizard_main(ui: &mut egui::Ui, ctx: &egui::Context, app: &mut Nati
             app.trigger_module(mod_id, step_def.title, app.elevated_smart);
         } else if step_idx == 11 {
             app.trigger_system_audits();
-        } else if step_idx == 13 {
+        } else if step_idx == 14 {
             app.trigger_refresh_scores();
         }
     }
@@ -186,9 +192,11 @@ pub fn render_wizard_main(ui: &mut egui::Ui, ctx: &egui::Context, app: &mut Nati
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if app.busy_label.is_some() {
-                    badge(ui, "RUNNING AUTOMATICALLY...", ACCENT);
+                    badge(ui, "RUNNING...", ACCENT);
                 } else if step_def.auto_module_id.is_some() || step_idx == 11 {
                     badge(ui, "AUTOMATED STEP", PASS_COLOR);
+                } else if step_idx == 13 {
+                    badge(ui, "HEAVY 3D LOAD", WARN_COLOR);
                 } else {
                     badge(ui, "USER GUIDED STEP", WARN_COLOR);
                 }
@@ -208,7 +216,8 @@ pub fn render_wizard_main(ui: &mut egui::Ui, ctx: &egui::Context, app: &mut Nati
         10 => render_ports_net_tab(ui, app),
         11 => render_step_system_audits(ui, app),
         12 => render_physical_inspection(ui, app),
-        13 => render_step_final_export(ui, app),
+        13 => render_step_heavy_stress(ui, ctx, app),
+        14 => render_step_final_export(ui, app),
         _ => {}
     }
 
@@ -217,13 +226,16 @@ pub fn render_wizard_main(ui: &mut egui::Ui, ctx: &egui::Context, app: &mut Nati
     // Linear Navigation Footer Bar
     if step_idx > 0 {
         card_frame().show(ui, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if ui
-                    .add_enabled(step_idx > 1, egui::Button::new("<- Previous Step").min_size(Vec2::new(130.0, 36.0)))
+                    .add_enabled(
+                        step_idx > 1 && app.busy_label.is_none(),
+                        egui::Button::new("<- Previous Step").min_size(Vec2::new(130.0, 36.0)),
+                    )
                     .clicked()
                 {
                     app.wizard_step = step_idx.saturating_sub(1);
-                    app.wizard_auto_triggered_step = Some(app.wizard_step); // Do not auto re-run going back
+                    app.wizard_auto_triggered_step = Some(app.wizard_step);
                 }
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -244,8 +256,19 @@ pub fn render_wizard_main(ui: &mut egui::Ui, ctx: &egui::Context, app: &mut Nati
                         {
                             advance_wizard(app, step_idx + 1);
                         }
-                    } else if primary_button(ui, "Finish & Unlock Free Explorer Menu").clicked() {
-                        complete_wizard_and_unlock(app);
+                    } else {
+                        if primary_button(ui, "Finish & Unlock Free Explorer Menu").clicked() {
+                            complete_wizard_and_unlock(app);
+                        }
+                        if ui
+                            .add(
+                                egui::Button::new("Start Fresh Inspection from Scratch")
+                                    .min_size(Vec2::new(220.0, 36.0)),
+                            )
+                            .clicked()
+                        {
+                            app.restart_wizard_from_scratch();
+                        }
                     }
                 });
             });
@@ -298,46 +321,36 @@ fn render_step_welcome(ui: &mut egui::Ui, app: &mut NativeAppState) {
 
     ui.add_space(12.0);
     card_frame().show(ui, |ui| {
-        section_heading(ui, "Optional Session Details");
+        section_heading(ui, "Ready to Begin Linear Hardware Inspection");
         muted_label(
             ui,
-            "All automated hardware checks will run sequentially step-by-step after you start. Once finished, the full manual menu unlocks.",
+            "All automated checks run step-by-step, followed by interactive checks and a final AAA-grade 3D CPU + GPU stress test. After completion you can restart from scratch or unlock the full manual menu.",
         );
-        ui.add_space(8.0);
+        ui.add_space(10.0);
 
-        egui::Grid::new("wizard_welcome_grid")
-            .num_columns(2)
-            .spacing([18.0, 10.0])
-            .show(ui, |ui| {
-                ui.label("Inspection Profile");
-                egui::ComboBox::from_id_salt("wiz_profile")
-                    .selected_text(format!("{:?}", app.new_profile))
-                    .show_ui(ui, |ui| {
-                        for p in [
-                            InspectionProfile::QuickCheck,
-                            InspectionProfile::StandardInspection,
-                            InspectionProfile::FullDiagnostic,
-                            InspectionProfile::ExtendedStressTest,
-                        ] {
-                            ui.selectable_value(&mut app.new_profile, p, format!("{p:?}"));
-                        }
-                    });
-                ui.end_row();
-                ui.label("Shop / Business Name");
-                ui.text_edit_singleline(&mut app.new_shop);
-                ui.end_row();
-                ui.label("Technician Name");
-                ui.text_edit_singleline(&mut app.new_inspector);
-                ui.end_row();
-            });
+        ui.horizontal(|ui| {
+            ui.label("Inspection Profile:");
+            egui::ComboBox::from_id_salt("wiz_profile")
+                .selected_text(format!("{:?}", app.new_profile))
+                .show_ui(ui, |ui| {
+                    for p in [
+                        InspectionProfile::QuickCheck,
+                        InspectionProfile::StandardInspection,
+                        InspectionProfile::FullDiagnostic,
+                        InspectionProfile::ExtendedStressTest,
+                    ] {
+                        ui.selectable_value(&mut app.new_profile, p, format!("{p:?}"));
+                    }
+                });
+        });
 
         ui.add_space(12.0);
         if primary_button(ui, "Begin Linear Inspection ->").clicked() {
             app.trigger_start_session(CreateSessionRequest {
                 profile: app.new_profile,
-                shop_name: opt_trim(&app.new_shop),
-                inspector_name: opt_trim(&app.new_inspector),
-                customer_name: opt_trim(&app.new_customer),
+                shop_name: None,
+                inspector_name: None,
+                customer_name: None,
                 advertised_spec: None,
             });
         }
@@ -417,7 +430,7 @@ fn render_step_auto_diagnostic(
                         TestStatus::Skipped,
                         pchc_core::Severity::Info,
                         pchc_core::ConfidenceLevel::Low,
-                        "Skipped by technician during guided inspection".into(),
+                        "Skipped during guided inspection".into(),
                         serde_json::json!({}),
                         vec![],
                     ) {
@@ -433,11 +446,24 @@ fn render_step_system_audits(ui: &mut egui::Ui, app: &mut NativeAppState) {
     render_hardware_history(ui, app);
 }
 
+fn render_step_heavy_stress(ui: &mut egui::Ui, ctx: &egui::Context, app: &mut NativeAppState) {
+    banner_frame(WARN_COLOR).show(ui, |ui| {
+        ui.label(
+            RichText::new(
+                "Final Heavy Load Test: Launches a real-time 1280x720 3D PBR Ray-Marched GPU scene (reflections, soft shadows, AO, volumetric glow) simultaneously with all-core CPU FPU/Int stress — simulating AAA gaming load. Protected by the 500 ms thermal cutoff watchdog.",
+            )
+            .color(WARN_COLOR),
+        );
+    });
+    ui.add_space(8.0);
+    render_stress_and_benchmarking(ui, ctx, app, false);
+}
+
 fn render_step_final_export(ui: &mut egui::Ui, app: &mut NativeAppState) {
     banner_frame(PASS_COLOR).show(ui, |ui| {
         ui.label(
             RichText::new(
-                "All guided inspection steps completed! Review your scores and export reports below, then click 'Finish & Unlock Free Explorer Menu' to inspect or re-test any component manually.",
+                "Guided hardware inspection complete! Review your scores and export reports below, restart a fresh inspection from scratch, or unlock the full free manual explorer menu.",
             )
             .color(PASS_COLOR)
             .strong(),

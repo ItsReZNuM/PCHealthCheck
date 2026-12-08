@@ -402,18 +402,6 @@ pub fn render_new_inspection(ui: &mut egui::Ui, app: &mut NativeAppState) {
                     });
                 ui.end_row();
 
-                ui.label("Shop / Business Name");
-                ui.text_edit_singleline(&mut app.new_shop);
-                ui.end_row();
-
-                ui.label("Inspector / Technician Name");
-                ui.text_edit_singleline(&mut app.new_inspector);
-                ui.end_row();
-
-                ui.label("Customer / Buyer Name");
-                ui.text_edit_singleline(&mut app.new_customer);
-                ui.end_row();
-
                 ui.label("Advertised Model (Optional)");
                 ui.text_edit_singleline(&mut app.adv_model);
                 ui.end_row();
@@ -454,9 +442,9 @@ pub fn render_new_inspection(ui: &mut egui::Ui, app: &mut NativeAppState) {
             });
             app.trigger_start_session(CreateSessionRequest {
                 profile: app.new_profile,
-                shop_name: opt_trim(&app.new_shop),
-                inspector_name: opt_trim(&app.new_inspector),
-                customer_name: opt_trim(&app.new_customer),
+                shop_name: None,
+                inspector_name: None,
+                customer_name: None,
                 advertised_spec,
             });
         }

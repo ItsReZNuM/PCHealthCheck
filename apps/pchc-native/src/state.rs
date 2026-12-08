@@ -100,7 +100,6 @@ pub struct SessionOpenedPayload {
     pub benchmarks: Vec<BenchmarkAndStressRecord>,
     pub physical: Vec<PhysicalInspectionEntry>,
     pub evidence: Vec<EvidenceItem>,
-    pub notes: Vec<String>,
     pub reports: Vec<GeneratedReportRecord>,
 }
 
@@ -130,7 +129,6 @@ pub enum BackendMsg {
     AdditionalHardware(Vec<AdditionalHardwareItem>),
     PhysicalItems(Vec<PhysicalInspectionEntry>),
     EvidenceItems(Vec<EvidenceItem>),
-    RepairNotes(Vec<String>),
     RefurbFindings(Vec<RefurbishmentFinding>),
     Scores(InspectionScoreSummary),
     WeightsSaved(ScoringWeightsConfig),
@@ -172,9 +170,6 @@ pub struct NativeAppState {
 
     // New Inspection form
     pub new_profile: InspectionProfile,
-    pub new_shop: String,
-    pub new_inspector: String,
-    pub new_customer: String,
     pub adv_model: String,
     pub adv_cpu: String,
     pub adv_ram_gb: String,
@@ -227,18 +222,9 @@ pub struct NativeAppState {
     pub firmware_report: Option<FirmwareSecurityReport>,
     pub os_report: Option<OsHealthReport>,
     pub extra_hardware: Vec<AdditionalHardwareItem>,
-    pub repair_notes: Vec<String>,
-    pub new_repair_note: String,
     pub refurb_findings: Vec<RefurbishmentFinding>,
 
     // Reports & Settings
-    pub rep_shop: String,
-    pub rep_inspector: String,
-    pub rep_customer: String,
-    pub rep_price: String,
-    pub rep_signature: String,
-    pub rep_summary: String,
-    pub rep_recommendations: String,
     pub rep_redact: bool,
     pub reports: Vec<GeneratedReportRecord>,
     pub product_name_input: String,
@@ -281,9 +267,6 @@ impl NativeAppState {
             status_msg: None,
             error_msg: None,
             new_profile: InspectionProfile::StandardInspection,
-            new_shop: String::new(),
-            new_inspector: String::new(),
-            new_customer: String::new(),
             adv_model: String::new(),
             adv_cpu: String::new(),
             adv_ram_gb: String::new(),
@@ -312,12 +295,12 @@ impl NativeAppState {
             network_env: None,
             gateway_ip: "192.168.1.1".into(),
             last_ping: None,
-            stress_kind: StressTestKind::CpuStress,
-            stress_intensity: StressIntensity::Medium,
-            stress_duration_secs: 15,
-            stress_cutoff_c: 92.0,
+            stress_kind: StressTestKind::ThermalCombinedStress,
+            stress_intensity: StressIntensity::High,
+            stress_duration_secs: 60,
+            stress_cutoff_c: 95.0,
             stress_consent: false,
-            stress_gpu_window: false,
+            stress_gpu_window: true,
             stress_progress: None,
             benchmarks: Vec::new(),
             last_stress_poll: None,
@@ -328,16 +311,7 @@ impl NativeAppState {
             firmware_report: None,
             os_report: None,
             extra_hardware: Vec::new(),
-            repair_notes: Vec::new(),
-            new_repair_note: String::new(),
             refurb_findings: Vec::new(),
-            rep_shop: String::new(),
-            rep_inspector: String::new(),
-            rep_customer: String::new(),
-            rep_price: String::new(),
-            rep_signature: String::new(),
-            rep_summary: String::new(),
-            rep_recommendations: String::new(),
             rep_redact: false,
             reports: Vec::new(),
             product_name_input: String::new(),
@@ -358,6 +332,29 @@ impl NativeAppState {
 
     pub fn active_session_id(&self) -> Option<String> {
         self.active_session.as_ref().map(|d| d.session.id.clone())
+    }
+
+    pub fn restart_wizard_from_scratch(&mut self) {
+        self.mode = AppMode::GuidedWizard;
+        self.wizard_step = 0;
+        self.wizard_auto_triggered_step = None;
+        self.active_session = None;
+        self.diagnostics.clear();
+        self.benchmarks.clear();
+        self.physical_items.clear();
+        self.evidence_items.clear();
+        self.reports.clear();
+        self.scores = None;
+        self.stress_progress = None;
+        self.tested_vkeys.clear();
+        self.active_vkeys.clear();
+        self.mouse_left_ok = false;
+        self.mouse_right_ok = false;
+        self.mouse_middle_ok = false;
+        self.scroll_delta_total = 0.0;
+        self.error_msg = None;
+        self.status_msg = Some("Inspection reset — ready to start fresh from Step 1.".into());
+        self.trigger_discovery();
     }
 
     pub fn trigger_bootstrap(&mut self) {
@@ -544,9 +541,6 @@ impl NativeAppState {
                         .get_physical_inspection_items(Some(&id))
                         .unwrap_or_default();
                     let evidence = facade.list_session_evidence(&id).unwrap_or_default();
-                    let notes = facade
-                        .list_repair_documentation_notes(&id)
-                        .unwrap_or_default();
                     let reports = facade.list_session_reports(&id).unwrap_or_default();
                     let _ = tx.send(BackendMsg::SessionOpened(Box::new(SessionOpenedPayload {
                         detail,
@@ -554,7 +548,6 @@ impl NativeAppState {
                         benchmarks,
                         physical,
                         evidence,
-                        notes,
                         reports,
                     })));
                     if let Ok(sc) = facade.compute_session_scores(Some(&id)).await {
@@ -634,7 +627,6 @@ impl NativeAppState {
                         benchmarks,
                         physical,
                         evidence,
-                        notes,
                         reports,
                     } = *payload;
                     if let Some(ref inv) = detail.inventory {
@@ -645,7 +637,6 @@ impl NativeAppState {
                     self.benchmarks = benchmarks;
                     self.physical_items = physical;
                     self.evidence_items = evidence;
-                    self.repair_notes = notes;
                     self.reports = reports;
                     self.busy_label = None;
                     self.route = NavRoute::Dashboard;
@@ -720,10 +711,6 @@ impl NativeAppState {
                 }
                 BackendMsg::EvidenceItems(ev) => {
                     self.evidence_items = ev;
-                    self.busy_label = None;
-                }
-                BackendMsg::RepairNotes(notes) => {
-                    self.repair_notes = notes;
                     self.busy_label = None;
                 }
                 BackendMsg::RefurbFindings(findings) => {

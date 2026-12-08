@@ -348,6 +348,17 @@ impl StressEngine {
 
         let total_ops = ops_counter.load(Ordering::Relaxed);
         let total_frames = gpu_frames.load(Ordering::Relaxed);
+        let eff_secs = active_secs.max(0.5);
+        let avg_gpu_fps = total_frames as f64 / eff_secs;
+        let cpu_mops_per_sec = total_ops as f64 / eff_secs;
+        let assessment = build_stress_assessment(
+            avg_gpu_fps,
+            cpu_mops_per_sec,
+            total_frames,
+            peak_cpu,
+            peak_gpu,
+            aborted_reason.as_deref(),
+        );
 
         let record = BenchmarkAndStressRecord {
             id: Uuid::new_v4().to_string(),
@@ -360,15 +371,18 @@ impl StressEngine {
             config: serde_json::to_value(&config).unwrap_or_default(),
             metrics: serde_json::json!({
                 "total_mops": total_ops,
+                "cpu_mops_per_sec": (cpu_mops_per_sec * 10.0).round() / 10.0,
                 "gpu_frames_rendered": total_frames,
+                "avg_gpu_fps": (avg_gpu_fps * 10.0).round() / 10.0,
                 "peak_cpu_temp_c": peak_cpu,
                 "peak_gpu_temp_c": peak_gpu,
                 "samples_collected": samples.len(),
-                "effective_active_secs": active_secs,
+                "effective_active_secs": (active_secs * 10.0).round() / 10.0,
                 "sleep_suspend_gaps": sleep_suspend_gaps,
                 "sleep_excluded_secs": sleep_excluded_secs,
+                "performance_assessment": assessment,
             }),
-            reference_comparison: None,
+            reference_comparison: Some(assessment),
             aborted_reason,
             executed_at: Utc::now(),
             duration_ms: started.elapsed().as_millis() as u64,
@@ -380,6 +394,43 @@ impl StressEngine {
 
 fn is_stress_kind(kind: StressTestKind) -> bool {
     !matches!(kind, StressTestKind::StorageBenchmark)
+}
+
+fn build_stress_assessment(
+    avg_gpu_fps: f64,
+    cpu_mops_per_sec: f64,
+    total_frames: u64,
+    peak_cpu: Option<f32>,
+    peak_gpu: Option<f32>,
+    aborted_reason: Option<&str>,
+) -> String {
+    if let Some(reason) = aborted_reason {
+        return format!(
+            "Aborted ({reason}) · Peak CPU: {} · Peak GPU: {}",
+            peak_cpu.map(|t| format!("{t:.1} C")).unwrap_or_else(|| "N/A".into()),
+            peak_gpu.map(|t| format!("{t:.1} C")).unwrap_or_else(|| "N/A".into())
+        );
+    }
+    let gpu_tier = if total_frames == 0 {
+        "GPU viewport not active"
+    } else if avg_gpu_fps >= 60.0 {
+        "High-End Gaming / Workstation GPU"
+    } else if avg_gpu_fps >= 30.0 {
+        "Mid-Range Gaming GPU"
+    } else if avg_gpu_fps >= 12.0 {
+        "Entry / Integrated GPU"
+    } else {
+        "Low-Power / Basic Display Adapter"
+    };
+    let thermal_verdict = match (peak_cpu, peak_gpu) {
+        (Some(c), _) if c >= 92.0 => "Hot CPU under load (check thermal paste/cooling)",
+        (_, Some(g)) if g >= 88.0 => "Hot GPU under load (check fans/airflow)",
+        (Some(_), _) | (_, Some(_)) => "Thermals stable under heavy load",
+        (None, None) => "Completed cleanly (no thermal sensor reported)",
+    };
+    format!(
+        "{gpu_tier} ({avg_gpu_fps:.1} avg FPS) · CPU: {cpu_mops_per_sec:.1} M-ops/s · {thermal_verdict}"
+    )
 }
 
 /// Detects abnormally long gaps across a 500ms tick caused by system sleep/suspend.
@@ -425,11 +476,13 @@ fn run_cpu_or_ram_stress_loop(
                             }
                             ops.fetch_add(1, Ordering::Relaxed);
                         } else {
-                            for i in 0..2_000_000u64 {
+                            let mut f = (x as f64) * 1e-6 + 1.0;
+                            for i in 0..800_000u64 {
                                 x = x.wrapping_mul(6364136223846793005).wrapping_add(i);
+                                f = f.mul_add(1.0000003, (i as f64 * 0.001).sin()).abs().sqrt() + 0.5;
                             }
-                            std::hint::black_box(x);
-                            ops.fetch_add(2, Ordering::Relaxed);
+                            std::hint::black_box(x ^ f.to_bits());
+                            ops.fetch_add(1, Ordering::Relaxed);
                         }
                     }
                 });
@@ -569,5 +622,30 @@ mod tests {
         let (qpc_wake_dt, qpc_wake_sleep) = classify_tick_delta(120.0, 120.0);
         assert!(qpc_wake_sleep);
         assert!((qpc_wake_dt - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn heavy_3d_wgsl_shader_compiles_on_wgpu_if_adapter_present() {
+        let instance = wgpu::Instance::default();
+        if let Some(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+        }))
+            && let Ok((device, _queue)) = pollster::block_on(adapter.request_device(
+                &wgpu::DeviceDescriptor {
+                    label: Some("wgsl_validate"),
+                    required_features: wgpu::Features::empty(),
+                    required_limits: wgpu::Limits::downlevel_defaults(),
+                    memory_hints: wgpu::MemoryHints::Performance,
+                },
+                None,
+            ))
+        {
+            let _module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("validate_heavy_3d"),
+                source: wgpu::ShaderSource::Wgsl(gpu_viewport::HEAVY_3D_STRESS_WGSL.into()),
+            });
+        }
     }
 }

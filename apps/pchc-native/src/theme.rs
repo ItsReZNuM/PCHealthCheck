@@ -197,15 +197,46 @@ pub fn primary_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
 }
 
 pub fn animated_progress_bar(ui: &mut egui::Ui, id_salt: &str, target: f32, label: &str) {
+    let clamped = target.clamp(0.0, 1.0);
     let anim = ui
         .ctx()
-        .animate_value_with_time(ui.make_persistent_id(id_salt), target.clamp(0.0, 1.0), 0.35);
-    ui.add(
-        egui::ProgressBar::new(anim)
-            .text(label)
-            .fill(ACCENT)
-            .corner_radius(CornerRadius::same(8)),
-    );
+        .animate_value_with_time(ui.make_persistent_id(id_salt), clamped, 0.30);
+
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 5.0;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(label).size(12.5).color(TEXT_PRIMARY).strong());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(
+                    RichText::new(format!("{:.0}%", anim * 100.0))
+                        .size(12.5)
+                        .color(ACCENT)
+                        .strong(),
+                );
+            });
+        });
+
+        let bar_h = 11.0;
+        let desired = Vec2::new(ui.available_width().max(80.0), bar_h);
+        let (rect, _resp) = ui.allocate_exact_size(desired, egui::Sense::hover());
+
+        // High-contrast dark track
+        ui.painter().rect(
+            rect,
+            CornerRadius::same(6),
+            Color32::from_rgb(10, 16, 30),
+            Stroke::new(1.0, BORDER_SUBTLE),
+            egui::StrokeKind::Inside,
+        );
+
+        // Vivid bright fill bar with distinct color against dark track
+        if anim > 0.005 {
+            let fill_w = (rect.width() * anim).max(6.0).min(rect.width());
+            let fill_rect = egui::Rect::from_min_size(rect.min, Vec2::new(fill_w, bar_h));
+            ui.painter()
+                .rect_filled(fill_rect, CornerRadius::same(6), ACCENT);
+        }
+    });
 }
 
 fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {

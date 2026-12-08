@@ -82,7 +82,10 @@ impl eframe::App for PchcNativeApp {
                             ui.add_space(14.0);
                             ui.separator();
                             ui.add_space(8.0);
-                            if ui.button("Re-open Guided Wizard").clicked() {
+                            if ui.button("Start Fresh Inspection (Reset)").clicked() {
+                                self.state.restart_wizard_from_scratch();
+                            }
+                            if ui.button("Resume Guided Wizard").clicked() {
                                 self.state.mode = AppMode::GuidedWizard;
                             }
                         });
@@ -347,6 +350,6 @@ mod tests {
         assert_eq!(NavRoute::ALL.len(), 12);
         assert_eq!(NavRoute::Dashboard.label(), "Dashboard");
         assert_eq!(NavRoute::About.label(), "About");
-        assert_eq!(wizard::WIZARD_STEPS.len(), 14);
+        assert_eq!(wizard::WIZARD_STEPS.len(), 15);
     }
 }
