@@ -5,6 +5,7 @@ mod theme;
 mod views_advanced;
 mod views_core;
 mod views_interactive;
+mod wizard;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -15,10 +16,10 @@ use pchc_app_core::{AppFacade, logging::init_logging};
 use pchc_platform_windows::{WindowsDiscoveryHal, read_storage_smart_sync};
 use pchc_storage::SqliteStore;
 
-use crate::state::{NativeAppState, NavRoute};
+use crate::state::{AppMode, NativeAppState, NavRoute};
 use crate::theme::{
     ACCENT, BG_SIDEBAR, FAIL_COLOR, PASS_COLOR, TEXT_PRIMARY, TEXT_SECONDARY, WARN_COLOR,
-    apply_dark_theme, badge, banner_frame,
+    animated_nav_item, apply_dark_theme, badge, banner_frame, install_modern_fonts,
 };
 
 struct PchcNativeApp {
@@ -31,11 +32,11 @@ impl eframe::App for PchcNativeApp {
         let ctx = ui.ctx().clone();
         self.state.poll_messages();
 
-        // Sidebar Navigation
+        // Sidebar: Guided Progress Stepper during linear wizard, full animated menu after completion
         egui::Panel::left("pchc_sidebar")
-            .default_size(220.0)
+            .default_size(260.0)
             .resizable(false)
-            .frame(egui::Frame::new().fill(BG_SIDEBAR).inner_margin(12.0))
+            .frame(egui::Frame::new().fill(BG_SIDEBAR).inner_margin(16.0))
             .show(ui, |ui| {
                 let title = self
                     .state
@@ -43,38 +44,67 @@ impl eframe::App for PchcNativeApp {
                     .as_ref()
                     .map(|r| r.identity.product_name.as_str())
                     .unwrap_or("PC Health & Refurb Inspector");
-                ui.label(RichText::new(title).size(15.0).strong().color(TEXT_PRIMARY));
+                ui.label(RichText::new(title).size(16.0).strong().color(TEXT_PRIMARY));
                 let ver = self
                     .state
                     .runtime
                     .as_ref()
                     .map(|r| r.identity.version.as_str())
                     .unwrap_or("0.1.0");
-                ui.label(RichText::new(format!("v{ver} · Native Standalone")).size(11.0).color(TEXT_SECONDARY));
-                ui.add_space(10.0);
+                ui.label(
+                    RichText::new(format!("v{ver} · Standalone Native"))
+                        .size(12.0)
+                        .color(TEXT_SECONDARY),
+                );
+                ui.add_space(12.0);
                 ui.separator();
-                ui.add_space(6.0);
+                ui.add_space(10.0);
 
-                for r in NavRoute::ALL {
-                    let selected = self.state.route == r;
-                    let text = if selected {
-                        RichText::new(r.label()).color(ACCENT).strong()
-                    } else {
-                        RichText::new(r.label()).color(TEXT_SECONDARY)
-                    };
-                    if ui.selectable_label(selected, text).clicked() {
-                        self.state.route = r;
+                match self.state.mode {
+                    AppMode::GuidedWizard => {
+                        wizard::render_wizard_sidebar(ui, &self.state);
+                        if self.state.unlocked_free_mode {
+                            ui.add_space(12.0);
+                            if ui.button("Switch to Free Explorer Menu").clicked() {
+                                self.state.mode = AppMode::FreeExplorer;
+                            }
+                        }
+                    }
+                    AppMode::FreeExplorer => {
+                        egui::ScrollArea::vertical().show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 8.0;
+                            for r in NavRoute::ALL {
+                                let selected = self.state.route == r;
+                                if animated_nav_item(ui, r.label(), r.label(), selected).clicked() {
+                                    self.state.route = r;
+                                }
+                            }
+                            ui.add_space(14.0);
+                            ui.separator();
+                            ui.add_space(8.0);
+                            if ui.button("Re-open Guided Wizard").clicked() {
+                                self.state.mode = AppMode::GuidedWizard;
+                            }
+                        });
                     }
                 }
             });
 
         // Top Bar
         egui::Panel::top("pchc_topbar")
-            .default_size(46.0)
-            .frame(egui::Frame::new().fill(BG_SIDEBAR).inner_margin(egui::Margin::symmetric(16, 10)))
+            .default_size(52.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(BG_SIDEBAR)
+                    .inner_margin(egui::Margin::symmetric(20, 12)),
+            )
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(self.state.route.label()).size(16.0).strong());
+                    let top_title = match self.state.mode {
+                        AppMode::GuidedWizard => "Guided Hardware Inspection",
+                        AppMode::FreeExplorer => self.state.route.label(),
+                    };
+                    ui.label(RichText::new(top_title).size(17.5).strong());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let elevated = self
                             .state
@@ -90,73 +120,107 @@ impl eframe::App for PchcNativeApp {
                         if let Some(ref active) = self.state.active_session {
                             badge(
                                 ui,
-                                &format!("Session {}", &active.session.id[..8.min(active.session.id.len())]),
+                                &format!(
+                                    "Session {}",
+                                    &active.session.id[..8.min(active.session.id.len())]
+                                ),
                                 ACCENT,
                             );
                         }
                         if let Some(ref busy) = self.state.busy_label {
                             ui.spinner();
-                            ui.label(RichText::new(busy).color(ACCENT).size(12.0));
+                            ui.label(RichText::new(busy).color(ACCENT).size(12.5));
                         }
                     });
                 });
             });
 
         // Main Workspace
-        egui::CentralPanel::default().show(ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                if let Some(err) = self.state.error_msg.clone() {
-                    banner_frame(FAIL_COLOR).show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(format!("Error: {err}")).color(FAIL_COLOR));
-                            if ui.button("Dismiss").clicked() {
-                                self.state.error_msg = None;
-                            }
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(crate::theme::BG_CANVAS)
+                    .inner_margin(egui::Margin::same(22)),
+            )
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    if let Some(err) = self.state.error_msg.clone() {
+                        banner_frame(FAIL_COLOR).show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(format!("Error: {err}")).color(FAIL_COLOR));
+                                if ui.button("Dismiss").clicked() {
+                                    self.state.error_msg = None;
+                                }
+                            });
                         });
-                    });
-                    ui.add_space(6.0);
-                }
+                        ui.add_space(8.0);
+                    }
 
-                if let Some(info) = self.state.status_msg.clone() {
-                    banner_frame(PASS_COLOR).show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(&info).color(PASS_COLOR));
-                            if ui.button("Dismiss").clicked() {
-                                self.state.status_msg = None;
-                            }
+                    if let Some(info) = self.state.status_msg.clone() {
+                        banner_frame(PASS_COLOR).show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(&info).color(PASS_COLOR));
+                                if ui.button("Dismiss").clicked() {
+                                    self.state.status_msg = None;
+                                }
+                            });
                         });
-                    });
-                    ui.add_space(6.0);
-                }
+                        ui.add_space(8.0);
+                    }
 
-                match self.state.route {
-                    NavRoute::Dashboard => views_core::render_dashboard(ui, &mut self.state),
-                    NavRoute::NewInspection => views_core::render_new_inspection(ui, &mut self.state),
-                    NavRoute::HardwareOverview => views_core::render_hardware_overview(ui, &mut self.state),
-                    NavRoute::Diagnostics => views_core::render_diagnostics(ui, &ctx, &mut self.state),
-                    NavRoute::StressTesting => {
-                        views_advanced::render_stress_and_benchmarking(ui, &ctx, &mut self.state, false);
+                    match self.state.mode {
+                        AppMode::GuidedWizard => {
+                            wizard::render_wizard_main(ui, &ctx, &mut self.state);
+                        }
+                        AppMode::FreeExplorer => match self.state.route {
+                            NavRoute::Dashboard => {
+                                views_core::render_dashboard(ui, &mut self.state);
+                            }
+                            NavRoute::NewInspection => {
+                                views_core::render_new_inspection(ui, &mut self.state);
+                            }
+                            NavRoute::HardwareOverview => {
+                                views_core::render_hardware_overview(ui, &mut self.state);
+                            }
+                            NavRoute::Diagnostics => {
+                                views_core::render_diagnostics(ui, &ctx, &mut self.state);
+                            }
+                            NavRoute::StressTesting => {
+                                views_advanced::render_stress_and_benchmarking(
+                                    ui,
+                                    &ctx,
+                                    &mut self.state,
+                                    false,
+                                );
+                            }
+                            NavRoute::Benchmarking => {
+                                views_advanced::render_stress_and_benchmarking(
+                                    ui,
+                                    &ctx,
+                                    &mut self.state,
+                                    true,
+                                );
+                            }
+                            NavRoute::PhysicalInspection => {
+                                views_advanced::render_physical_inspection(ui, &mut self.state);
+                            }
+                            NavRoute::HardwareHistory => {
+                                views_advanced::render_hardware_history(ui, &mut self.state);
+                            }
+                            NavRoute::Reports => views_advanced::render_reports(ui, &mut self.state),
+                            NavRoute::History => views_advanced::render_history(ui, &mut self.state),
+                            NavRoute::Settings => {
+                                views_advanced::render_settings(ui, &mut self.state);
+                            }
+                            NavRoute::About => views_advanced::render_about(ui, &self.state),
+                        },
                     }
-                    NavRoute::Benchmarking => {
-                        views_advanced::render_stress_and_benchmarking(ui, &ctx, &mut self.state, true);
-                    }
-                    NavRoute::PhysicalInspection => {
-                        views_advanced::render_physical_inspection(ui, &mut self.state);
-                    }
-                    NavRoute::HardwareHistory => {
-                        views_advanced::render_hardware_history(ui, &mut self.state);
-                    }
-                    NavRoute::Reports => views_advanced::render_reports(ui, &mut self.state),
-                    NavRoute::History => views_advanced::render_history(ui, &mut self.state),
-                    NavRoute::Settings => views_advanced::render_settings(ui, &mut self.state),
-                    NavRoute::About => views_advanced::render_about(ui, &self.state),
-                }
+                });
             });
-        });
 
-        // Keep UI responsive when background tasks are in flight
+        // Keep animations & background progress smooth
         if self.state.busy_label.is_some() {
-            ctx.request_repaint_after(std::time::Duration::from_millis(120));
+            ctx.request_repaint_after(std::time::Duration::from_millis(80));
         }
     }
 }
@@ -250,8 +314,8 @@ fn main() -> ExitCode {
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("PC Health & Refurb Inspector")
-            .with_inner_size([1320.0, 840.0])
-            .with_min_inner_size([1024.0, 680.0]),
+            .with_inner_size([1360.0, 860.0])
+            .with_min_inner_size([1080.0, 700.0]),
         ..Default::default()
     };
 
@@ -259,6 +323,7 @@ fn main() -> ExitCode {
         "PC Health & Refurb Inspector",
         native_options,
         Box::new(move |cc| {
+            install_modern_fonts(&cc.egui_ctx);
             apply_dark_theme(&cc.egui_ctx);
             Ok(Box::new(PchcNativeApp {
                 state: NativeAppState::new(Arc::clone(&facade), Arc::clone(&rt)),
@@ -282,5 +347,6 @@ mod tests {
         assert_eq!(NavRoute::ALL.len(), 12);
         assert_eq!(NavRoute::Dashboard.label(), "Dashboard");
         assert_eq!(NavRoute::About.label(), "About");
+        assert_eq!(wizard::WIZARD_STEPS.len(), 14);
     }
 }

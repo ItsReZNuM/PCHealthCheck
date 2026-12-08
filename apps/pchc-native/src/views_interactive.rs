@@ -27,40 +27,95 @@ pub fn render_display_tab(ui: &mut egui::Ui, ctx: &egui::Context, app: &mut Nati
         ctx.show_viewport_immediate(
             egui::ViewportId::from_hash_of("pchc_display_pattern_fullscreen"),
             egui::ViewportBuilder::default()
-                .with_title("PC Health Display Pattern Test (Click / Esc to Exit)")
+                .with_title("PC Health Display Pattern Test (Hold [H] to Hide Bar · Esc to Exit)")
                 .with_fullscreen(true)
                 .with_decorations(false),
             |vp_ui, _class| {
                 let vp_ctx = vp_ui.ctx().clone();
                 if vp_ctx.input(|i| i.key_pressed(Key::Escape)) {
                     app.display_pattern_idx = None;
+                    app.overlay_peek_holding = false;
                 } else if vp_ctx.input(|i| i.key_pressed(Key::Space) || i.key_pressed(Key::ArrowRight)) {
                     app.display_pattern_idx = Some((pat_idx + 1) % DISPLAY_PATTERNS.len());
+                } else if vp_ctx.input(|i| i.key_pressed(Key::ArrowLeft)) {
+                    app.display_pattern_idx = Some((pat_idx + DISPLAY_PATTERNS.len() - 1) % DISPLAY_PATTERNS.len());
                 }
+
+                // Release hold-to-hide when primary pointer button goes up
+                let primary_down = vp_ctx.input(|i| i.pointer.primary_down());
+                if app.overlay_peek_holding && !primary_down {
+                    app.overlay_peek_holding = false;
+                    app.was_peeking_last_frame = true;
+                }
+                let key_peek = vp_ctx.input(|i| i.key_down(Key::H));
+                let is_peeking = app.overlay_peek_holding || key_peek;
+
                 egui::CentralPanel::default()
                     .frame(egui::Frame::new().fill(pat_color))
                     .show(vp_ui, |ui| {
                         let resp = ui.allocate_rect(ui.max_rect(), egui::Sense::click());
-                        if resp.clicked() {
+                        if resp.clicked() && !is_peeking && !app.was_peeking_last_frame {
                             app.display_pattern_idx = Some((pat_idx + 1) % DISPLAY_PATTERNS.len());
                         }
                     });
-                let hint_id = vp_ui.make_persistent_id("pattern_hint");
-                egui::Area::new(hint_id)
-                    .fixed_pos(egui::pos2(16.0, 16.0))
-                    .show(&vp_ctx, |ui| {
-                        egui::Frame::new()
-                            .fill(Color32::from_rgba_unmultiplied(0, 0, 0, 180))
-                            .inner_margin(8.0)
-                            .show(ui, |ui| {
-                                ui.label(
-                                    RichText::new(format!(
-                                        "{pat_name} — Click / Space: Next Pattern · Esc: Exit"
-                                    ))
-                                    .color(Color32::WHITE),
-                                );
-                            });
-                    });
+
+                app.was_peeking_last_frame = is_peeking;
+
+                // Floating menu disappears 100% when holding [H] or holding "Hold to Hide Menu"
+                if !is_peeking {
+                    let hint_id = vp_ui.make_persistent_id("pattern_hint");
+                    egui::Area::new(hint_id)
+                        .fixed_pos(egui::pos2(20.0, 20.0))
+                        .show(&vp_ctx, |ui| {
+                            egui::Frame::new()
+                                .fill(Color32::from_rgba_unmultiplied(12, 18, 30, 228))
+                                .stroke(egui::Stroke::new(1.0, Color32::from_rgb(56, 189, 248)))
+                                .corner_radius(egui::CornerRadius::same(12))
+                                .inner_margin(egui::Margin::same(14))
+                                .show(ui, |ui| {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(
+                                            RichText::new(pat_name)
+                                                .strong()
+                                                .color(Color32::WHITE),
+                                        );
+                                        for (idx, short) in [
+                                            (0, "Red"),
+                                            (1, "Green"),
+                                            (2, "Blue"),
+                                            (3, "White"),
+                                            (4, "Black"),
+                                            (5, "Gray"),
+                                        ] {
+                                            if ui.selectable_label(pat_idx == idx, short).clicked() {
+                                                app.display_pattern_idx = Some(idx);
+                                            }
+                                        }
+                                    });
+                                    ui.add_space(6.0);
+                                    ui.horizontal_wrapped(|ui| {
+                                        let hold_btn = ui.button(
+                                            RichText::new("Hold to Hide Menu [H]")
+                                                .strong()
+                                                .color(ACCENT),
+                                        );
+                                        if hold_btn.is_pointer_button_down_on() {
+                                            app.overlay_peek_holding = true;
+                                        }
+                                        if ui.button("Exit Fullscreen [Esc]").clicked() {
+                                            app.display_pattern_idx = None;
+                                        }
+                                        ui.label(
+                                            RichText::new("Click screen / Space: Next color")
+                                                .size(12.0)
+                                                .color(Color32::from_rgb(180, 195, 215)),
+                                        );
+                                    });
+                                });
+                        });
+                } else {
+                    vp_ctx.request_repaint();
+                }
             },
         );
     }

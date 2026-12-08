@@ -18,6 +18,12 @@ use pchc_hal::{
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppMode {
+    GuidedWizard,
+    FreeExplorer,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavRoute {
     Dashboard,
     NewInspection,
@@ -140,6 +146,11 @@ pub struct NativeAppState {
     pub tx: Sender<BackendMsg>,
     pub rx: Receiver<BackendMsg>,
 
+    pub mode: AppMode,
+    pub unlocked_free_mode: bool,
+    pub wizard_step: usize,
+    pub wizard_auto_triggered_step: Option<usize>,
+
     pub route: NavRoute,
     pub diag_tab: DiagTab,
     pub runtime: Option<AppRuntimeInfo>,
@@ -176,6 +187,8 @@ pub struct NativeAppState {
     // Interactive peripheral state
     pub displays: Vec<DetailedDisplayInfo>,
     pub display_pattern_idx: Option<usize>,
+    pub overlay_peek_holding: bool,
+    pub was_peeking_last_frame: bool,
     pub dead_pixel_notes: String,
     pub input_caps: Option<InputHardwareCapabilities>,
     pub pressed_keys: BTreeSet<String>,
@@ -243,6 +256,10 @@ impl NativeAppState {
             rt,
             tx,
             rx,
+            mode: AppMode::GuidedWizard,
+            unlocked_free_mode: false,
+            wizard_step: 0,
+            wizard_auto_triggered_step: None,
             route: NavRoute::Dashboard,
             diag_tab: DiagTab::Core,
             runtime: None,
@@ -272,6 +289,8 @@ impl NativeAppState {
             elevated_smart: false,
             displays: Vec::new(),
             display_pattern_idx: None,
+            overlay_peek_holding: false,
+            was_peeking_last_frame: false,
             dead_pixel_notes: String::new(),
             input_caps: None,
             pressed_keys: BTreeSet::new(),
@@ -427,6 +446,61 @@ impl NativeAppState {
         });
     }
 
+    pub fn trigger_module(&mut self, module_id: &str, label: &str, elevated_smart: bool) {
+        self.busy_label = Some(format!("Running {label}..."));
+        let facade = Arc::clone(&self.facade);
+        let tx = self.tx.clone();
+        let sid = self.active_session_id();
+        let mod_id = module_id.to_string();
+        self.spawn_task(None, async move {
+            match facade
+                .run_diagnostic_module(sid.as_deref(), &mod_id, elevated_smart)
+                .await
+            {
+                Ok(out) => {
+                    let _ = tx.send(BackendMsg::DiagnosticOutcome(out));
+                    if let Ok(sc) = facade.compute_session_scores(sid.as_deref()).await {
+                        let _ = tx.send(BackendMsg::Scores(sc));
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(BackendMsg::Error(e.to_string()));
+                }
+            }
+        });
+    }
+
+    pub fn trigger_system_audits(&mut self) {
+        self.busy_label = Some("Inspecting UEFI/Security, Windows Event Logs & Hardware History...".into());
+        let facade = Arc::clone(&self.facade);
+        let tx = self.tx.clone();
+        let sid = self.active_session_id();
+        self.spawn_task(None, async move {
+            match facade.inspect_firmware_and_security().await {
+                Ok(fw) => {
+                    let _ = tx.send(BackendMsg::FirmwareReport(fw));
+                }
+                Err(e) => {
+                    let _ = tx.send(BackendMsg::Error(e.to_string()));
+                }
+            }
+            match facade.inspect_windows_os_and_logs().await {
+                Ok(os) => {
+                    let _ = tx.send(BackendMsg::OsHealthReport(os));
+                }
+                Err(e) => {
+                    let _ = tx.send(BackendMsg::Error(e.to_string()));
+                }
+            }
+            if let Ok(ex) = facade.inspect_additional_hardware().await {
+                let _ = tx.send(BackendMsg::AdditionalHardware(ex));
+            }
+            if let Ok(findings) = facade.assess_refurbishment_history(sid.as_deref()).await {
+                let _ = tx.send(BackendMsg::RefurbFindings(findings));
+            }
+        });
+    }
+
     pub fn trigger_start_session(&mut self, req: CreateSessionRequest) {
         self.busy_label = Some("Creating inspection session...".into());
         let facade = Arc::clone(&self.facade);
@@ -537,8 +611,15 @@ impl NativeAppState {
                     self.benchmarks.clear();
                     self.reports.clear();
                     self.busy_label = None;
-                    self.route = NavRoute::Diagnostics;
-                    self.status_msg = Some("New inspection session created.".into());
+                    if self.mode == AppMode::GuidedWizard {
+                        if self.wizard_step == 0 {
+                            self.wizard_step = 1;
+                            self.wizard_auto_triggered_step = None;
+                        }
+                    } else {
+                        self.route = NavRoute::Diagnostics;
+                    }
+                    self.status_msg = Some("Inspection session started.".into());
                 }
                 BackendMsg::SessionOpened(payload) => {
                     let SessionOpenedPayload {
